@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseFrontmatter } from "../engine/lib.mjs";
 import { refreshIndexIfPresent } from "../engine/candidate-recall.mjs";
+import { refreshVectorIfPresent } from "../engine/vector-source.mjs";
 import { INDEX_DIR_NAME } from "../engine/scan.mjs";
 
 export const STATE_FILENAME = ".duiying-company-sync.json";
@@ -296,6 +297,7 @@ export async function syncIntoRoot(adapter, { root, since } = {}) {
   };
   fs.writeFileSync(stateFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   try { refreshIndexIfPresent(rootAbs); } catch { /* 同步本身已经落盘；索引坏了检索会退回全量扫描 */ }
+  try { await refreshVectorIfPresent(rootAbs); } catch { /* 向量更新失败不挡同步；没有索引或嵌入器时检索仍走词面 */ }
   return {
     adapter: adapterId,
     direction: "pull",

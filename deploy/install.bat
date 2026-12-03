@@ -19,7 +19,7 @@ if exist "vendor\offline-deps" (
   echo   从离线包安装…
   npm install --offline --no-audit --no-fund --cache "vendor\offline-deps" @huggingface/transformers || echo   离线包缺失，跳过向量依赖（纯词面模式）
 ) else (
-  echo   无离线依赖包，跳过（纯词面模式；如需向量检索见手册第三章）
+  echo   无离线依赖包，跳过（纯词面模式；如需向量检索见 docs\可选向量.md）
 )
 
 echo [3/4] 准备工作区配置…

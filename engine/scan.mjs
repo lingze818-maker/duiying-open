@@ -61,3 +61,21 @@ export function readMemoryFile(rootFwd, file) {
     fm,
   };
 }
+
+/**
+ * 只读授权根里的一篇笔记。拒绝越出根、拒绝索引目录。
+ * 读不到或相对路径对不上时返回 null，不抛错。
+ */
+export function readMemoryWithinRoot(root, rel, skip = SKIP_DIRS) {
+  const rootFwd = resolvedRoot(root);
+  const relNorm = String(rel ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!relNorm.toLowerCase().endsWith(".md")) return null;
+  const parts = relNorm.split("/");
+  if (parts.some(seg => !seg || seg === "." || seg === ".." || (skip && skip.has(seg)))) return null;
+  const abs = path.resolve(rootFwd, ...parts);
+  const absFwd = abs.split(path.sep).join("/");
+  if (absFwd !== `${rootFwd}/${relNorm}`) return null;
+  const doc = readMemoryFile(rootFwd, abs);
+  if (!doc || doc.rel !== relNorm) return null;
+  return doc;
+}

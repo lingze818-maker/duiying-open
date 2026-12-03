@@ -56,7 +56,7 @@ function mdRels(dir) {
 test("转换器预留位保持 null，非 Markdown 不会被读成笔记", async () => {
   assert.equal(duiyingAdapterExtensions.markdownConverter, null);
   assert.equal(duiyingExtensions.markdownConverter, null);
-  assert.equal(duiyingExtensions.vectorCandidateSource, null);
+  assert.equal(typeof duiyingExtensions.vectorCandidateSource.prepare, "function");
   const ext = fs.readFileSync(new URL("../adapters/extensions.mjs", import.meta.url), "utf8");
   assert.equal(/docx|pdfjs|word|wps|libreoffice/i.test(ext), false);
 
