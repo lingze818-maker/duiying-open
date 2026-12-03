@@ -42,9 +42,15 @@ test("向量候选源预留且默认关闭", async () => {
   const recall = fs.readFileSync(new URL("../engine/candidate-recall.mjs", import.meta.url), "utf8");
   assert.equal(/onnx|transformers|bge-|@huggingface/i.test(ext + recall), false);
   const dir = tmp();
-  write(dir, "a.md", "# 甲\n\n部署方案写在这里。\n");
-  const full = search({ roots: [dir], keywords: ["部署方案"], useLinks: false, index: false });
-  const plain = search({ roots: [dir], keywords: ["部署方案"], useLinks: false });
+  const file = write(dir, "a.md", "# 甲\n\n部署方案写在这里。\n");
+  // 刚写好的 mtime 可能比第一次 Date.now() 略晚。未来日期不加权（2.5），
+  // 越过这一毫秒后近 30 天加权把同一词面分变成 3.1。钉死发生日和 now，
+  // 两次检索的分数才可比。这里没有向量索引，结果必须全等，不能只比 path。
+  const mtime = new Date("2026-05-01T00:00:00Z");
+  fs.utimesSync(file, mtime, mtime);
+  const nowMs = Date.parse("2026-06-01T00:00:00Z");
+  const full = search({ roots: [dir], keywords: ["部署方案"], useLinks: false, index: false, nowMs });
+  const plain = search({ roots: [dir], keywords: ["部署方案"], useLinks: false, nowMs });
   assert.deepEqual(plain.results, full.results);
 });
 
