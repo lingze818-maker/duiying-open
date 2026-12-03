@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { createEmbedder, embeddingReadiness, EMBEDDING_MODELS, BGE_QUERY_PREFIX } from "../engine/embedding.mjs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createEmbedder, embeddingReadiness, EMBEDDING_MODELS, verifyLocalEmbeddingModel, DEFAULT_EMBEDDING_WEIGHT } from "../engine/embedding.mjs";
 
 const HAS_DEP = existsSync(new URL("../node_modules/@huggingface/transformers", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 
@@ -20,6 +22,27 @@ test("工厂: 未知后端与未知模型给出可行动的报错", async () => 
     () => createEmbedder({ backend: "transformers.js", model: "nope" }),
     /未知模型 "nope"/,
   );
+});
+
+test("本地模型目录：缺文件或体积不对时失败，且不要求可选依赖", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "duiying-model-"));
+  try {
+    assert.equal(verifyLocalEmbeddingModel(dir).ok, false);
+    assert.equal(verifyLocalEmbeddingModel(dir).reason, "missing-file");
+    mkdirSync(join(dir, "onnx"));
+    writeFileSync(join(dir, "onnx", "model_quantized.onnx"), "not-the-model");
+    const bad = verifyLocalEmbeddingModel(dir);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.reason, "size");
+    await assert.rejects(
+      () => createEmbedder({ backend: "transformers.js", modelPath: dir }),
+      /本地模型目录不可用/,
+    );
+    assert.equal(DEFAULT_EMBEDDING_WEIGHT.bytes, 24010842);
+    assert.equal(DEFAULT_EMBEDDING_WEIGHT.sha256, "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("readiness: none 后端的就绪报告说明纯词面", () => {

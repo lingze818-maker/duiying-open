@@ -57,7 +57,8 @@ test("通用 MCP 配置是粘贴稿，示例库上浮能带回引用", () => {
 test("Layer 1 后登记的后端优先，排序核心不引用 MiniSearch", () => {
   assert.equal(duiyingExtensions.lexicalRecall, "engine/candidate-recall.mjs");
   assert.equal(duiyingExtensions.lexicalBackend, "engine/recall-minisearch.mjs");
-  assert.equal(duiyingExtensions.vectorCandidateSource, null);
+  assert.equal(typeof duiyingExtensions.vectorCandidateSource.prepare, "function");
+  assert.equal(typeof duiyingExtensions.vectorCandidateSource.recall, "function");
   const core = fs.readFileSync(new URL("../engine/core.mjs", import.meta.url), "utf8");
   assert.equal(/minisearch/i.test(core), false);
   let live = true;

@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { minisearchBackend } from "./recall-minisearch.mjs";
+import { vectorCandidateSource as optionalVectorSource } from "./vector-source.mjs";
 
 export { INDEX_DIR_NAME, INDEX_FILE_NAME } from "./scan.mjs";
 import { INDEX_DIR_NAME, INDEX_FILE_NAME } from "./scan.mjs";
@@ -59,12 +60,25 @@ export function indexPresent(root) {
 }
 
 /**
- * 预留的向量候选源。本版本固定返回 null。
- * 不加载编码器，不读向量文件，调用方看到 null 时不改候选集、不改排序。
- * 以后若接入，只替换这个函数的返回值；Layer 2 仍只消费候选文档。
+ * 可选向量候选源。对象本身一直在，但 recall 没有准备好的查询向量时返回 null，
+ * 不加载编码器。不可用时调用方不改词法候选。
  */
 export function vectorCandidateSource() {
-  return null;
+  return optionalVectorSource;
+}
+
+function unionDocs(base, extra) {
+  if (!Array.isArray(extra) || !extra.length) return base;
+  const seen = new Set(base.map(d => `${d.root}\0${d.rel}`));
+  const docs = base.slice();
+  for (const doc of extra) {
+    if (!doc || typeof doc.rel !== "string" || !doc.root || !(doc.tf instanceof Map)) continue;
+    const key = `${doc.root}\0${doc.rel}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    docs.push(doc);
+  }
+  return docs;
 }
 
 /**
@@ -78,10 +92,13 @@ export function recallCandidates(request) {
   try {
     const hit = backend.recall(request);
     if (!hit || !Array.isArray(hit.docs) || !hit.stats) return null;
-    // 向量候选源预留位。null 时候选集就是词法召回的结果。
+    // 向量近邻并进候选。失败或没有查询向量时，候选集仍是词法召回的结果。
     const vectorSource = vectorCandidateSource();
     if (vectorSource && typeof vectorSource.recall === "function") {
-      // 本版本 vectorCandidateSource() 固定为 null，不会执行到这里。
+      try {
+        const extra = vectorSource.recall(request);
+        if (extra?.docs) hit.docs = unionDocs(hit.docs, extra.docs);
+      } catch { /* 保留词法候选 */ }
     }
     return { docs: hit.docs, stats: hit.stats };
   } catch {

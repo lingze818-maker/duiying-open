@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
- * build-vector-index.mjs — 向量索引构建（安装手册第五章配套）
+ * build-vector-index.mjs — 向量索引构建（安装手册第五章、docs/可选向量.md 配套）
  *
- * 扫描记忆根下全部 .md，用 embedding 后端出向量，写入 VectorStore 索引目录。
- * 全量重建语义：已有索引先清空（rebuild）——文档变更后重跑即可。
+ * 扫描记忆根下全部 .md，用 embedding 后端出向量，写入 VectorStore。
+ * 默认把索引放在 <根>/.duiying/vectors，供 MCP 按根读取。
+ * --store 仍可指向别的目录（企业服务的 ENTERPRISE_VEC）。那种目录不会自动接到 MCP，
+ * 除非只查一个根并且设置 DUIYING_VECTOR_STORE。
+ *
+ * 默认离线：不从网络拉模型。权重须已在 --model-path 或缓存目录。
+ * 要允许运行时下载权重，必须显式加 --allow-remote。这不会上传笔记。
  *
  * 用法：
- *   node scripts/build-vector-index.mjs --root workspace/memories/common \
- *        --store workspace/vectors [--model bge-small-zh] [--offline] [--batch 8]
- *
- * 企业内网：--offline 禁止联网，模型文件须已在缓存目录（安装包分发，见安装手册第五章）。
+ *   node scripts/build-vector-index.mjs --root <记忆根> [--store <索引目录>] \
+ *        [--model bge-small-zh] [--model-path <本地模型目录>] [--cache-dir <缓存>] \
+ *        [--incremental] [--allow-remote] [--batch 8]
  */
-import { readdirSync, statSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { LocalFileStore } from "../engine/vector-store.mjs";
 import { createEmbedder, EMBEDDING_MODELS } from "../engine/embedding.mjs";
+import { updateVectorIndex, vectorDir } from "../engine/vector-source.mjs";
 
 const args = process.argv.slice(2);
 const arg = (name, fallback) => {
@@ -24,56 +26,47 @@ const arg = (name, fallback) => {
 const has = name => args.includes(`--${name}`);
 
 const root = arg("root");
-const storeDir = arg("store");
-if (!root || !storeDir) {
-  const modelKey = arg("model", "bge-small-zh");
-  console.log(`用法：node scripts/build-vector-index.mjs --root <记忆根目录> --store <索引目录> [--model ${modelKey}] [--offline] [--batch 8]
+const modelKey = arg("model", "bge-small-zh");
+if (!root) {
+  console.log(`用法：node scripts/build-vector-index.mjs --root <记忆根目录> [--store <索引目录>] [--model ${modelKey}] [--model-path <目录>] [--cache-dir <目录>] [--incremental] [--allow-remote] [--batch 8]
+未给 --store 时，索引写到该根的 .duiying/vectors。
+默认离线。未安装可选依赖、或本地模型校验失败时退出，不改走远程。
 内置模型：${Object.keys(EMBEDDING_MODELS).join(" / ")}（维度：${Object.values(EMBEDDING_MODELS).map(m => m.dim).join(" / ")}）`);
   process.exit(1);
 }
 
-const modelKey = arg("model", "bge-small-zh");
-const batch = Number(arg("batch", "8"));
-
-function walkMd(dir, base) {
-  const out = [];
-  for (const name of readdirSync(dir)) {
-    if (name.startsWith(".") || name === "node_modules") continue;
-    const full = join(dir, name);
-    const st = statSync(full);
-    if (st.isDirectory()) out.push(...walkMd(full, base));
-    else if (/\.md$/i.test(name)) out.push({ path: full, rel: relative(base, full).replace(/\\/g, "/") });
-  }
-  return out;
+const storeDir = arg("store") || vectorDir(root);
+let embedder;
+try {
+  embedder = await createEmbedder({
+    backend: "transformers.js",
+    model: modelKey,
+    offline: !has("allow-remote"),
+    cacheDir: arg("cache-dir"),
+    modelPath: arg("model-path"),
+  });
+} catch (err) {
+  console.error(`[vec] ${err.message}`);
+  process.exit(1);
 }
-
-console.log(`[vec] 扫描 ${root} …`);
-const files = walkMd(root, root).map(f => ({ ...f, text: readFileSync(f.path, "utf8") }));
-
-if (!files.length) {
-  console.log("[vec] 记忆根下没有 .md 文件——先导入文档再建索引");
-  process.exit(0);
+if (!embedder) {
+  console.error("[vec] embedding 后端不可用");
+  process.exit(1);
 }
-console.log(`[vec] 共 ${files.length} 个记忆文件`);
+console.log(`[vec] 模型 ${EMBEDDING_MODELS[modelKey].model}（${embedder.dim} 维）→ ${storeDir}`);
 
-const embedder = await createEmbedder({
-  backend: "transformers.js",
+const report = await updateVectorIndex(root, {
+  dir: storeDir,
+  embedder,
   model: modelKey,
-  offline: has("offline"),
-  cacheDir: arg("cache-dir"),
+  create: true,
+  rebuild: !has("incremental"),
+  batch: Number(arg("batch", "8")),
+  allowRemote: has("allow-remote"),
 });
-if (!embedder) { console.error("[vec] embedding 后端不可用"); process.exit(1); }
-console.log(`[vec] 模型 ${EMBEDDING_MODELS[modelKey].model}（${embedder.dim} 维）`);
-
-const store = new LocalFileStore(storeDir, { dim: embedder.dim }).rebuild(embedder.dim);
-let done = 0;
-for (let i = 0; i < files.length; i += batch) {
-  const slice = files.slice(i, i + batch);
-  const vecs = await embedder.embed(slice.map(f => `${f.rel}\n${f.text}`));
-  store.upsert(vecs.map((vec, j) => ({ id: slice[j].rel, vec })));
-  done += vecs.length;
-  console.log(`[vec] ${done}/${files.length}`);
+if (!report.ok) {
+  console.error(`[vec] 未写入索引（${report.reason}${report.message ? `: ${report.message}` : ""}）`);
+  process.exit(1);
 }
-store.flush();
-const s = store.stats();
-console.log(`[vec] 完成：${s.count} 条向量落盘 → ${storeDir}（overLimit: ${s.overLimit}）`);
+console.log(`[vec] 完成：新增 ${report.added}，更新 ${report.updated}，未改 ${report.unchanged}，删除 ${report.removed}，失败 ${report.failed}，库内 ${report.docs} 条`);
+if (report.failed) process.exit(2);

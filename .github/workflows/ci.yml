@@ -18,11 +18,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: 引擎测试（零依赖，无需 install）
-        run: node --test tests/engine.test.mjs tests/state.test.mjs tests/search.test.mjs tests/gate.test.mjs tests/company-sync.test.mjs tests/directory-sync.test.mjs tests/plugin-surface.test.mjs tests/acceptance-dry-run.test.mjs engine/ingest.test.js
+        run: node --test tests/engine.test.mjs tests/state.test.mjs tests/search.test.mjs tests/gate.test.mjs tests/company-sync.test.mjs tests/directory-sync.test.mjs tests/plugin-surface.test.mjs tests/acceptance-dry-run.test.mjs tests/embedding.test.mjs tests/vector-store.test.mjs tests/vector-fusion.test.mjs engine/ingest.test.js
       - name: 冻结集与索引回退（零依赖；MiniSearch 用例可跳过）
         run: |
           set -o pipefail
-          node --test tests/frozen.test.mjs tests/index.test.mjs | tee zero-dep-index.log
+          node --test tests/frozen.test.mjs tests/index.test.mjs tests/mcp-vector.test.mjs | tee zero-dep-index.log
           node --input-type=module -e "
           import fs from 'node:fs';
           const t = fs.readFileSync('zero-dep-index.log', 'utf8');
@@ -30,6 +30,8 @@ jobs:
             '冻结词面集：没有索引时与现行全量扫描一致',
             '没有索引或索引损坏时，结果与强制全量扫描相同',
             '向量候选源预留且默认关闭',
+            '向量不可用时 MCP 结果与词面一致',
+            '向量可用时 MCP 并入近邻且沉默不复活',
           ];
           for (const name of mustRun) {
             const line = t.split('\n').find(l => l.startsWith('ok ') && l.includes(name));

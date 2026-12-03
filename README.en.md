@@ -49,10 +49,10 @@ Frontends can be replaced. They can die. Your memory stays.
 | **doctor checkup** | `--doctor` reports broken links, near-duplicates, title quality, the silence list, and notes whose body has a `YYYY-MM-DD` but no `date` field. Search keeps the newer near-duplicate (that date, else mtime) and hides notes for missing targets. Files are never edited |
 | **Multi-frontend write** | Any MCP-connected frontend can contribute: summaries authored by the writer, content inlined or path-referenced, event/channel tags — switching frontends is just a breath |
 | **Surface gate** | Automatic injection (the hook, or MCP used as prefetch) can return nothing for greetings, bare emotion, or a topic-less short turn. A direct CLI search still runs |
-| **Lexical rerank** | When several notes hit, token overlap plus a substring bonus moves the closer wording forward. No embedding model |
+| **Lexical rerank** | When several notes hit, token overlap plus a substring bonus moves the closer wording forward. The default path does not need an embedding model |
 
-**No vector database. No graph database. No local models. No API keys.**
-Node 18 or newer. Nothing to install.
+**The default install has no vector database, no graph database, no local model, and no API key.**
+Node 18 or newer. Nothing to install. MCP adds vector neighbors only when the optional embedder and that root's local vector index are both ready; otherwise it stays lexical. See [可选向量](docs/可选向量.md).
 
 > **Scale**: the default path full-scans on every query. Personal banks (dozens to
 > a few thousand notes) return in milliseconds to seconds, with nothing to install.
@@ -68,8 +68,9 @@ Node 18 or newer. Nothing to install.
 > node engine/surface.mjs --reindex --root /path/to/notes
 > ```
 >
-> `--no-index` or `DUIYING_INDEX=0` forces the full scan. A vector candidate
-> source is reserved on the interface and stays unused in this version.
+> `--no-index` or `DUIYING_INDEX=0` forces the full scan. Vectors are not on by
+> default: without the optional package or `<root>/.duiying/vectors`, MCP stays
+> lexical. Word, PDF, and WPS files are still not converted.
 
 ## Quick start
 

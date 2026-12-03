@@ -162,6 +162,12 @@ export class LocalFileStore {
     return this;
   }
 
+  /** 当前仍在库里的 id。调用方不要读 items / vectors。 */
+  ids() {
+    this.#assertLoaded();
+    return [...this.items.keys()];
+  }
+
   /** 空库与统计：条数、维度、是否超软上限。 */
   stats() {
     this.#assertLoaded();

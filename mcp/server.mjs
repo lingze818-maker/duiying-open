@@ -23,13 +23,9 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import { search, runDoctor, displayPath } from "../engine/core.mjs";
 import { ingest } from "../engine/ingest.mjs";
+import { refreshVectorIfPresent } from "../engine/vector-source.mjs";
 import { flagEnabled } from "../engine/lib.mjs";
 import { duiyingExtensions } from "./extensions.mjs";
-
-// 向量候选源预留位。保持 null：不注册工具，不读索引，不改变 memory_surface。
-if (duiyingExtensions.vectorCandidateSource) {
-  // 空位被打开时才会走到这里。这一版没有向量源。
-}
 
 const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const DEFAULT_ROOTS = (process.env.DUIYING_ROOTS || process.cwd())
@@ -53,6 +49,7 @@ const TOOLS = [
         gate: { type: "boolean", description: "可选：自动上浮门控。问候、纯情绪、无话题闲聊、短时间内同一句重复则零条且不检索。未传时看环境变量 DUIYING_GATE，默认关——模型主动调用不会被拦住。把本工具当每轮预取时传 true 或设 DUIYING_GATE=1。" },
         rerank: { type: "boolean", description: "可选：词面重排（token 重合 + 子串加分）。未传时看 DUIYING_RERANK，默认开。传 false 关闭。" },
         index: { type: "boolean", description: "可选：使用该根下已有的词法候选索引。未传时看 DUIYING_INDEX，默认开。没有索引、索引损坏或未安装可选召回包时仍全量扫描。传 false 强制全量扫描。" },
+        vector: { type: "boolean", description: "可选：在该授权根已有本地向量索引、且本机装了可选嵌入依赖时，把向量近邻并进词面候选。未传时看 DUIYING_VECTOR，默认尝试。索引、依赖或模型不可用时仍只走词面，不报错。传 false 或 DUIYING_VECTOR=0 强制只用词面。" },
       },
       required: ["query"],
     },
@@ -110,7 +107,10 @@ function asBool(v, envName, fallback) {
   return flagEnabled(process.env[envName], fallback);
 }
 
-function toolCall(name, args) {
+export async function callTool(name, args, hooks = {}) {
+  const vectorSource = hooks.vectorSource === undefined
+    ? duiyingExtensions.vectorCandidateSource
+    : hooks.vectorSource;
   const mergeExclude = extra => {
     const list = [...DEFAULT_EXCLUDE];
     for (const e of asList(extra, /[;；,，]/)) if (!list.includes(e)) list.push(e);
@@ -122,6 +122,20 @@ function toolCall(name, args) {
     const roots = rootsOf(args.root);
     const exclude = mergeExclude(args.exclude);
     const gate = asBool(args.gate, "DUIYING_GATE", false);
+    const env = hooks.env || process.env;
+    const vectorOn = asBool(args.vector, "DUIYING_VECTOR", true) && flagEnabled(env.DUIYING_VECTOR, true);
+    let vector;
+    if (vectorOn && vectorSource && typeof vectorSource.prepare === "function") {
+      try {
+        vector = await vectorSource.prepare({
+          roots,
+          queryText: query,
+          env,
+        });
+      } catch {
+        vector = undefined;
+      }
+    }
     const r = search({
       roots,
       keywords: query.split(/[,，]/).map(s => s.trim()).filter(Boolean),
@@ -132,6 +146,7 @@ function toolCall(name, args) {
       gate,
       rerank: asBool(args.rerank, "DUIYING_RERANK", true),
       index: asBool(args.index, "DUIYING_INDEX", true),
+      vector: vector || undefined,
     });
     if (r.gate && r.gate.allow === false) {
       return {
@@ -171,6 +186,7 @@ function toolCall(name, args) {
       event: args.event,
     });
     if (r.error) return { isError: true, text: r.error };
+    try { await refreshVectorIfPresent(root); } catch { /* 入库已经完成；向量补差失败不影响这条笔记的词面检索 */ }
     let text = `✓ 已入库（${r.mode === "inline" ? "落盘灌库" : "路径标记"}）：${path.relative(root, r.file)}\n其他前端连此 MCP 即可检索到这条记忆。`;
     for (const w of r.warnings) text += `\n⚠️ ${w}`;
     return { text };
@@ -179,24 +195,28 @@ function toolCall(name, args) {
 }
 
 // ---- JSON-RPC over stdio（行分隔）----
+function startStdio() {
 let buffer = "";
 process.stdin.setEncoding("utf8");
+let chain = Promise.resolve();
 process.stdin.on("data", chunk => {
   buffer += chunk;
   let idx;
   while ((idx = buffer.indexOf("\n")) >= 0) {
     const line = buffer.slice(0, idx).trim();
     buffer = buffer.slice(idx + 1);
-    if (line) handleMessage(line);
+    if (line) chain = chain.then(() => handleMessage(line)).catch(() => {});
   }
 });
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", () => {
+  chain.then(() => process.exit(0));
+});
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
-function handleMessage(line) {
+async function handleMessage(line) {
   let msg;
   try { msg = JSON.parse(line); } catch {
     send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
@@ -230,7 +250,7 @@ function handleMessage(line) {
     const args = params?.arguments ?? {};
     let out;
     try {
-      out = toolCall(name, args);
+      out = await callTool(name, args);
     } catch (e) {
       out = { isError: true, text: `工具执行失败: ${e.message}` };
     }
@@ -246,3 +266,8 @@ function handleMessage(line) {
 }
 
 process.stderr.write(`[duiying-memory] v${VERSION} 就绪 · 语料根: ${DEFAULT_ROOTS.map(r => path.basename(r)).join(", ")}\n`);
+}
+
+const invokedAsCli = process.argv[1]
+  && process.argv[1].replace(/\\/g, "/").endsWith("mcp/server.mjs");
+if (invokedAsCli) startStdio();

@@ -10,8 +10,8 @@ import {
   classifyIntent, anchorKeywords, lexicalScore, isDuplicateQuery, markSurfaced, GATE_TTL_MS,
   isTimeOnlyQuery, supersessionApplies,
 } from "./lib.mjs";
-import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile } from "./scan.mjs";
-import { recallCandidates, vectorCandidateSource } from "./candidate-recall.mjs";
+import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot } from "./scan.mjs";
+import { recallCandidates } from "./candidate-recall.mjs";
 
 const NEAR_DUP = 0.75;
 const HINT = "除非对方问起或自然相关，不要主动罗列这些记忆。";
@@ -143,6 +143,55 @@ function applyLexicalRerank(pool, queryText) {
   }
 }
 
+/** 向量近邻。单库沿用 {id, score}；按根的 stores 会带上 root，避免同名文件串库。失败则当没有向量。 */
+function collectVectorHits(vecCfg) {
+  if (!vecCfg?.queryVec) return null;
+  const k = vecCfg.k ?? 10;
+  try {
+    if (Array.isArray(vecCfg.stores) && vecCfg.stores.length) {
+      const hits = [];
+      for (const entry of vecCfg.stores) {
+        if (!entry?.store || typeof entry.store.search !== "function") continue;
+        let found = [];
+        try { found = entry.store.search(vecCfg.queryVec, k) || []; } catch { continue; }
+        const root = entry.root ? resolvedRoot(entry.root) : "";
+        for (const hit of found) {
+          if (!hit || typeof hit.id !== "string" || !(Number(hit.score) > 0)) continue;
+          hits.push(root ? { id: hit.id, score: hit.score, root } : { id: hit.id, score: hit.score });
+        }
+      }
+      hits.sort((a, b) => b.score - a.score);
+      return hits.length ? hits : null;
+    }
+    if (vecCfg.store && typeof vecCfg.store.search === "function") {
+      return vecCfg.store.search(vecCfg.queryVec, k);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** 词法候选里没有的向量近邻补读进来。已经在集合里的不替换。越权路径读不到。 */
+function withVectorDocs(docs, vecHits, roots, skip) {
+  if (!vecHits?.length) return docs;
+  const seen = new Set(docs.map(d => `${d.root}\0${d.rel}`));
+  const extra = [];
+  const rootList = roots.map(resolvedRoot);
+  for (const hit of vecHits) {
+    const candidates = hit.root ? [hit.root] : rootList;
+    for (const root of candidates) {
+      const rootFwd = resolvedRoot(root);
+      if (seen.has(`${rootFwd}\0${hit.id}`)) continue;
+      const doc = readMemoryWithinRoot(rootFwd, hit.id, skip);
+      if (!doc) continue;
+      seen.add(`${doc.root}\0${doc.rel}`);
+      extra.push(doc);
+    }
+  }
+  return extra.length ? docs.concat(extra) : docs;
+}
+
 /**
  * 检索主入口。
  * @param {object} opts
@@ -160,6 +209,8 @@ function applyLexicalRerank(pool, queryText) {
  *   rerank?: boolean           词面重排。默认开；只有多条且重合度不同才改分数。
  *   index?: boolean            词法候选索引。默认开：根下已有一致索引就用它召回，
  *                              没有、损坏或可选后端没装则全量扫描。传 false 强制全量扫描。
+ *   vector?: object|null       可选。{ store, queryVec } 或 { stores: [{root, store}], queryVec }。
+ *                              缺省、查询向量缺失或检索抛错时忽略，排序与纯词面一致。
  * @returns {object} { total, hint, results: [{path,root?,title,date,score,links,note?,excerpt?}], gate? }
  *   note 是取代附注，或单字回退时的「按单字近似匹配」。词面或同义词已经有分时不带后者。
  *   多个根时每条带 root（解析后的绝对路径）；path 与 links 相对该根。
@@ -174,12 +225,9 @@ export function search(opts) {
   const detail = opts.detail ?? false;
   const nowMs = opts.nowMs ?? Date.now();
   const queryText = String(opts.queryText ?? keywords.join(" "));
-  // 向量路（M1.3）：调用方异步预取 queryVec 后以 { store, queryVec } 传入——search 保持同步纯净。
-  // store.search 返回 [{id: rel, score}]（VectorStore 已按相似度排序）。缺省 null = 纯词面，现状行为不变。
+  // 向量路（M1.3）：调用方异步预取 queryVec 后传入。search 保持同步。
+  // 缺省、或 store.search 抛错时 vecHits 为 null，排序与纯词面一致。
   const vecCfg = opts.vector ?? null;
-  const vecHits = vecCfg?.store && vecCfg?.queryVec
-    ? vecCfg.store.search(vecCfg.queryVec, vecCfg.k ?? 10)
-    : null;
   let gateInfo = null;
   if (opts.gate) {
     const session = opts.gateSession ?? defaultGateSession;
@@ -218,6 +266,7 @@ export function search(opts) {
   const timeMode = hasTimeWord(queryText);
   // 只有时间词时，词面没有锚点，不能等 BM25 命中再加权。按记忆发生日把最近的笔记列出来。
   const timeOnly = isTimeOnlyQuery(queryText);
+  const vecHits = timeOnly ? null : collectVectorHits(vecCfg);
 
   // Layer 2。docs 可以是全量扫描，也可以只是 Layer 1 召回的候选。
   // runUnigram 为 false 时，词面完全没分就返回 null，让调用方改走全量扫描做单字回退。
@@ -272,12 +321,18 @@ export function search(opts) {
   // 结果带 match 字段（lexical/semantic/both）——不给用户不可解释的排序。
   // 沉默条目不因语义分复活；单字回退分（r.unigram）不与语义分叠加（语义有分时单字根本不跑）。
   if (vecHits?.length && !timeOnly) {
-    const byRel = new Map(vecHits.map(v => [v.id, v.score]));
+    const unscoped = new Map();
+    const scoped = new Map();
+    for (const v of vecHits) {
+      if (v.root) scoped.set(`${v.root}\0${v.id}`, v.score);
+      else if (!unscoped.has(v.id) || v.score > unscoped.get(v.id)) unscoped.set(v.id, v.score);
+    }
     const maxVec = Math.max(1e-9, ...vecHits.map(v => v.score));
     const wVec = vecCfg.wVec ?? 0.6;
     for (const r of scored) {
       if (silenced.has(r.idx)) continue;
-      const raw = byRel.get(r.d.rel);
+      const scopedScore = scoped.get(`${r.d.root}\0${r.d.rel}`);
+      const raw = scopedScore !== undefined ? scopedScore : unscoped.get(r.d.rel);
       if (raw === undefined || raw <= 0) continue;
       const sem = (raw / maxVec) * wVec;
       r.semantic = sem;
@@ -395,23 +450,19 @@ export function search(opts) {
   }
 
   if (opts.index !== false && !timeOnly) {
-    // 向量候选源预留。当前为 null，不并入候选，也不参与打分。
-    const reservedVectorSource = vectorCandidateSource();
-    if (reservedVectorSource && typeof reservedVectorSource.recall === "function") {
-      // 合并点留在 Layer 1。这里不调用，避免在空位上加载任何编码器。
-    }
     const recalled = recallCandidates({
       roots,
       keywords,
       queryText,
       exclude: opts.exclude,
+      vector: vecHits ? vecCfg : null,
     });
     if (recalled) {
-      const viaIndex = rank(recalled.docs, recalled.stats, false);
+      const viaIndex = rank(withVectorDocs(recalled.docs, vecHits, roots, skip), recalled.stats, false);
       if (viaIndex) return viaIndex;
     }
   }
-  const docs = collectDocs(roots, skip);
+  const docs = withVectorDocs(collectDocs(roots, skip), vecHits, roots, skip);
   return rank(docs, buildStats(docs), true);
 }
 
