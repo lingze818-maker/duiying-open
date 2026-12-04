@@ -1,17 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { search } from "../engine/core.mjs";
+import { INDEX_DIR_NAME, SKIP_DIRS } from "../engine/scan.mjs";
 import {
   sessionFileId,
-  sessionPath,
   appendSession,
   readSession,
   listSessions,
   searchArchive,
   compressSession,
   sessionView,
+  defaultArchiveRoot,
+  dispatchSession,
+  ARCHIVE_DIR,
 } from "../engine/session-archive.mjs";
 
 const DIRS = [];
@@ -124,4 +128,89 @@ test("compressSession: 压缩掉的原文仍可通过全文搜索找回（search
   const hits = searchArchive(root, "连接池");
   assert.equal(hits.length, 1);
   assert.match(hits[0].content, /连接池/);
+});
+
+test("compressSession: 先有消息再压缩时，有效视图只留摘要之后的新消息", () => {
+  const root = scratch();
+  appendSession({
+    archiveRoot: root, sessionId: "work-3",
+    messages: [
+      { role: "user", content: "旧原文：连接池上限是 20" },
+      { role: "assistant", content: "先记下来，稍后压缩。" },
+    ],
+  });
+  compressSession({
+    archiveRoot: root, sessionId: "work-3",
+    summary: "已记下连接池上限，细节进归档。",
+    range: [
+      { role: "user", content: "旧原文：连接池上限是 20" },
+      { role: "assistant", content: "先记下来，稍后压缩。" },
+    ],
+  });
+  appendSession({
+    archiveRoot: root, sessionId: "work-3",
+    messages: [{ role: "user", content: "压缩之后才问部署窗口" }],
+  });
+  const view = sessionView(root, "work-3");
+  assert.match(view.summary, /连接池上限/);
+  assert.equal(view.messages.length, 1);
+  assert.match(view.messages[0].content, /部署窗口/);
+  assert.equal(view.messages.some(m => String(m.content).includes("旧原文")), false);
+  const raw = readSession(root, "work-3");
+  assert.equal(raw.some(ev => (ev.messages ?? []).some(m => String(m.content).includes("旧原文"))), true);
+  const hits = searchArchive(root, "连接池上限");
+  assert.ok(hits.length >= 1);
+  assert.match(hits[0].content, /连接池上限/);
+});
+
+test("session id 里的路径分隔符不会写出归档目录", () => {
+  const root = scratch();
+  const parent = dirname(root);
+  const before = readdirSync(parent).sort();
+  appendSession({
+    archiveRoot: root,
+    sessionId: "../../etc/passwd",
+    messages: [{ role: "user", content: "虚构内容留在归档目录内" }],
+  });
+  assert.deepEqual(readdirSync(parent).sort(), before);
+  const files = listSessions(root);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].sessionId.includes(".."), false);
+  assert.match(readFileSync(join(root, files[0].file), "utf8"), /虚构内容留在归档目录内/);
+});
+
+test("归档落在 .duiying/sessions，不进 Markdown 检索", () => {
+  const root = scratch();
+  assert.equal(ARCHIVE_DIR, INDEX_DIR_NAME);
+  assert.equal(SKIP_DIRS.has(INDEX_DIR_NAME), true);
+  const archive = defaultArchiveRoot(root);
+  assert.equal(archive, join(root, INDEX_DIR_NAME, "sessions"));
+  appendSession({
+    archiveRoot: archive,
+    sessionId: "s",
+    messages: [{ role: "user", content: "只在归档里的灯塔口令" }],
+  });
+  mkdirSync(archive, { recursive: true });
+  const decoy = join(archive, "诱饵.md");
+  writeFileSync(decoy, "# 诱饵\n\n只在归档里的灯塔口令\n");
+  const note = join(root, "部署.md");
+  writeFileSync(note, "# 部署\n\n部署方案写在青岚演练笔记里。\n");
+  // 发生日钉在检索 now 之前的 17 天。mtime 若略晚于 now，时间先验会从 1.25 掉到 1.0。
+  const mtime = new Date("2026-05-15T00:00:00Z");
+  const nowMs = Date.parse("2026-06-01T00:00:00Z");
+  utimesSync(note, mtime, mtime);
+  utimesSync(decoy, mtime, mtime);
+  const hidden = search({ roots: [root], keywords: ["灯塔口令"], nowMs, index: false });
+  assert.equal(hidden.results.length, 0);
+  const shown = search({ roots: [root], keywords: ["部署方案"], nowMs, index: false });
+  const again = search({ roots: [root], keywords: ["部署方案"], nowMs, index: false });
+  assert.equal(shown.results.length, 1);
+  assert.equal(shown.results[0].path, "部署.md");
+  assert.equal(again.results[0].score, shown.results[0].score);
+  assert.equal(existsSync(join(archive, "s.jsonl")), true);
+});
+
+test("dispatchSession 缺归档目录时直接拒绝，不扫当前目录", () => {
+  assert.throws(() => dispatchSession("search", { query: "部署" }), /archiveRoot/);
+  assert.throws(() => dispatchSession("nope", { archiveRoot: scratch() }), /action/);
 });

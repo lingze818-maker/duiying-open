@@ -1,9 +1,11 @@
 /**
  * server/enterprise.mjs — 企业记忆库检索服务（M2.5 最小 Web 入口）
  *
- * 一个零依赖 Node HTTP 服务：静态搜索页 + 三个 API。
+ * 一个零依赖 Node HTTP 服务：静态搜索页 + 检索 API + 会话归档 API。
  * 架构纪律：权限在检索之前——身份经 resolveUserRoots 组装根集合，引擎只见授权范围；
- * 每次检索经 AuditLog 记录（谁/何时/查词截断）。向量路可选：embedder 就绪才启用。
+ * 每次检索经 AuditLog 记录（谁/何时/查词截断，不记命中原文）。向量路可选：embedder 就绪才启用。
+ * 会话归档走 engine/session-archive.mjs 的同一组动作，写在该库的 `.duiying/sessions`。
+ * 没有单独的归档页面。
  *
  * 环境变量：
  *   ENTERPRISE_CONFIG   workspace 配置（libs/users），JSON 文件路径（必填）
@@ -18,109 +20,325 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { search } from "../engine/core.mjs";
-import { resolveUserRoots, canWrite } from "../engine/authz.mjs";
+import { resolveUserLibs, resolveUserRoots, canWrite } from "../engine/authz.mjs";
 import { AuditLog } from "../engine/audit.mjs";
 import { createEmbedder } from "../engine/embedding.mjs";
 import { LocalFileStore } from "../engine/vector-store.mjs";
+import {
+  SESSION_ACTIONS,
+  defaultArchiveRoot,
+  dispatchSession,
+  searchArchive,
+  listSessions,
+} from "../engine/session-archive.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// 参数优先于环境变量（跨终端/服务管理器更可靠）：--config --data --vec --port --user-header
-const argv = process.argv.slice(2);
-const argOf = (name, fallback) => {
-  const i = argv.indexOf(`--${name}`);
-  return i >= 0 ? argv[i + 1] : fallback;
-};
-const CONFIG_PATH = argOf("config", process.env.ENTERPRISE_CONFIG);
-const PORT = Number(argOf("port", process.env.PORT ?? 8766));
-if (!CONFIG_PATH || !existsSync(CONFIG_PATH)) {
-  console.error("enterprise: 需要 --config <workspace.json 路径>（或环境变量 ENTERPRISE_CONFIG）");
-  process.exit(1);
-}
-const CONFIG = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
-const DATA_BASE = resolve(argOf("data", process.env.ENTERPRISE_DATA ?? dirname(CONFIG_PATH)));
+const STATIC_FILE = join(HERE, "static", "index.html");
+const WRITE_ACTIONS = new Set(["append", "compress"]);
+const SINGLE_ACTIONS = new Set(["append", "compress", "view", "read"]);
+const BODY_LIMIT = 1_000_000;
 
-/** libPaths：库名 → 绝对路径（config.libs[name].path 相对 DATA_BASE 解析）。 */
-const libPaths = {};
-for (const [name, cfg] of Object.entries(CONFIG.libs ?? {})) {
-  if (typeof cfg.path === "string") libPaths[name] = resolve(DATA_BASE, cfg.path);
+export function resolveLibPaths(config, dataBase) {
+  const libPaths = {};
+  for (const [name, cfg] of Object.entries(config?.libs ?? {})) {
+    if (typeof cfg.path === "string") libPaths[name] = resolve(dataBase, cfg.path);
+  }
+  return libPaths;
 }
 
-/** 向量路（可选）：目录存在且依赖就绪才启用；否则静默纯词面。 */
-let vecStore = null, embedder = null;
-const vecDir = argOf("vec", process.env.ENTERPRISE_VEC);
-if (vecDir && existsSync(vecDir)) {
-  try {
-    vecStore = new LocalFileStore(vecDir, { dim: 512 }).load();
-    embedder = await createEmbedder({
-      backend: "transformers.js", offline: true,
-      cacheDir: argOf("cache-dir", process.env.ENTERPRISE_CACHE),
-      remoteHost: process.env.HF_ENDPOINT,
+function sessionLimit(v) {
+  if (v === undefined || v === null || v === "") return 20;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 20;
+  return Math.min(100, Math.floor(n));
+}
+
+function sendJson(res, status, body) {
+  if (res.writableEnded) return;
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolveBody, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", chunk => {
+      size += chunk.length;
+      if (size > BODY_LIMIT) {
+        reject(Object.assign(new Error("请求体过大"), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
-    console.log("enterprise: 向量路已启用");
-  } catch (error) {
-    console.log("enterprise: 向量路未启用（" + error.message + "），纯词面检索照常");
-  }
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (!raw.trim()) return resolveBody({});
+      try { resolveBody(JSON.parse(raw)); }
+      catch { reject(Object.assign(new Error("JSON 无法解析"), { status: 400 })); }
+    });
+    req.on("error", reject);
+  });
 }
 
-const audit = new AuditLog(join(DATA_BASE, "audit", "audit.jsonl"));
-const STATIC_HTML = readFileSync(join(HERE, "static", "index.html"), "utf8");
-
-/** 简单身份：MVP 用 header/user 参数（部署层接入 SSO 后替换为真实身份源）。 */
-function identityOf(req, url) {
-  return url.searchParams.get("user") ?? req.headers["x-enterprise-user"] ?? "anonymous";
+function publicSession(result) {
+  const body = { ok: true, action: result.action };
+  if (result.lib) body.lib = result.lib;
+  if (result.sessionId) body.sessionId = result.sessionId;
+  if (result.appended !== undefined) body.appended = result.appended;
+  if (result.archivedCount !== undefined) body.archivedCount = result.archivedCount;
+  if ("summary" in result) body.summary = result.summary;
+  if (result.messages) body.messages = result.messages;
+  if (result.events) body.events = result.events;
+  if (result.hits) body.hits = result.hits;
+  if (result.sessions) body.sessions = result.sessions;
+  if (result.note) body.note = result.note;
+  return body;
 }
 
-async function handleSearch(req, res, url) {
-  const user = identityOf(req, url);
-  const q = url.searchParams.get("q") ?? "";
-  const libs = resolveUserRoots(user, CONFIG, libPaths);
-  if (!libs.length) {
-    audit.logSearch(user, q, []);
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ results: [], note: "无授权库" }));
-    return;
+/**
+ * 可测试的请求处理函数。nowMs 只给测试钉死检索时刻，HTTP 参数改不了它。
+ * 不在这里 listen，也不读取 ENTERPRISE_CONFIG——缺配置不会在 import 时退出。
+ */
+export function createEnterpriseHandler({
+  config,
+  dataBase,
+  audit,
+  vecStore = null,
+  embedder = null,
+  staticHtml,
+  nowMs,
+} = {}) {
+  const libPaths = resolveLibPaths(config, dataBase);
+  const auditLog = audit ?? new AuditLog(join(dataBase, "audit", "audit.jsonl"));
+  const page = staticHtml ?? readFileSync(STATIC_FILE, "utf8");
+  const pinnedNow = Number.isFinite(nowMs) ? nowMs : undefined;
+
+  function identityOf(req, url) {
+    return url.searchParams.get("user") ?? req.headers["x-enterprise-user"] ?? "anonymous";
   }
-  let vector;
-  if (vecStore && embedder) {
+
+  function readableLibs(user) {
+    return resolveUserLibs(user, config).filter(name => typeof libPaths[name] === "string");
+  }
+
+  async function handleSearch(req, res, url) {
+    const user = identityOf(req, url);
+    const q = url.searchParams.get("q") ?? "";
+    const libs = resolveUserRoots(user, config, libPaths);
+    if (!libs.length) {
+      auditLog.logSearch(user, q, []);
+      sendJson(res, 200, { results: [], note: "无授权库" });
+      return;
+    }
+    let vector;
+    if (vecStore && embedder) {
+      try {
+        const qv = await embedder.embedQuery(q);
+        vector = { store: vecStore, queryVec: qv };
+      } catch { /* 向量失败不阻塞词面 */ }
+    }
+    const r = search({
+      roots: libs,
+      keywords: q.split(/\s+/).filter(Boolean),
+      vector,
+      nowMs: pinnedNow,
+    });
+    auditLog.logSearch(user, q, libs.map(p => relative2(p)));
+    sendJson(res, 200, { results: r.results, total: r.total });
+  }
+
+  function relative2(abs) {
+    for (const [name, path] of Object.entries(libPaths)) {
+      if (abs.startsWith(path)) return name;
+    }
+    return abs;
+  }
+
+  async function handleSession(req, res, url) {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "请用 POST /api/session" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: "JSON 必须是对象" });
+      return;
+    }
+    const action = String(body.action ?? "").trim();
+    if (!SESSION_ACTIONS.includes(action)) {
+      sendJson(res, 400, { ok: false, error: "action 必须是 append、compress、search、view、read、list" });
+      return;
+    }
+    const user = identityOf(req, url);
+    const readable = readableLibs(user);
+    const lib = body.lib === undefined || body.lib === null ? "" : String(body.lib).trim();
+    if (body.lib !== undefined && body.lib !== null && typeof body.lib !== "string") {
+      sendJson(res, 400, { ok: false, error: "lib 必须是库名字符串" });
+      return;
+    }
+    let libs = readable;
+    if (lib) {
+      if (!readable.includes(lib)) {
+        sendJson(res, 403, { ok: false, error: "无授权库" });
+        return;
+      }
+      libs = [lib];
+    } else if (SINGLE_ACTIONS.has(action)) {
+      sendJson(res, 400, { ok: false, error: "lib 必填" });
+      return;
+    }
+    if (!libs.length) {
+      sendJson(res, 200, publicSession({
+        action,
+        hits: action === "search" ? [] : undefined,
+        sessions: action === "list" ? [] : undefined,
+        note: "无授权库",
+      }));
+      return;
+    }
+    if (WRITE_ACTIONS.has(action) && !canWrite(user, libs[0], config)) {
+      sendJson(res, 403, { ok: false, error: "无写权限" });
+      return;
+    }
+    const sessionId = String(body.sessionId ?? body.session_id ?? "").trim();
+    if (action === "search") {
+      const query = String(body.query ?? "").trim();
+      if (!query) {
+        sendJson(res, 400, { ok: false, error: "query 不能为空" });
+        return;
+      }
+      const limit = sessionLimit(body.limit);
+      const hits = [];
+      for (const name of libs) {
+        for (const hit of searchArchive(defaultArchiveRoot(libPaths[name]), query, { limit })) {
+          hits.push({ lib: name, ...hit });
+          if (hits.length >= limit) break;
+        }
+        if (hits.length >= limit) break;
+      }
+      auditLog.append({
+        user, action: "session-search", query: query.slice(0, 200), libs,
+      });
+      sendJson(res, 200, publicSession({ action, hits }));
+      return;
+    }
+    if (action === "list") {
+      const sessions = [];
+      for (const name of libs) {
+        for (const item of listSessions(defaultArchiveRoot(libPaths[name]))) {
+          sessions.push({ lib: name, sessionId: item.sessionId });
+        }
+      }
+      auditLog.append({ user, action: "session-list", libs });
+      sendJson(res, 200, publicSession({ action, sessions }));
+      return;
+    }
+    const result = dispatchSession(action, {
+      archiveRoot: defaultArchiveRoot(libPaths[libs[0]]),
+      sessionId,
+      messages: body.messages,
+      summary: body.summary,
+      range: body.range,
+      meta: body.meta,
+    });
+    if (WRITE_ACTIONS.has(action)) {
+      auditLog.logWrite(user, libs[0], { kind: `session-${action}`, sessionId });
+    } else {
+      auditLog.append({ user, action: `session-${action}`, lib: libs[0], sessionId });
+    }
+    const payload = {
+      action,
+      lib: libs[0],
+      sessionId: result.sessionId || sessionId,
+    };
+    if (action === "append") payload.appended = result.appended;
+    if (action === "compress") {
+      payload.archivedCount = result.archivedCount;
+      payload.summary = result.summaryEvent?.summary ?? null;
+    }
+    if (action === "view") {
+      payload.summary = result.summary;
+      payload.messages = result.messages;
+    }
+    if (action === "read") payload.events = result.events;
+    sendJson(res, 200, publicSession(payload));
+  }
+
+  return async function handle(req, res) {
+    const url = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`);
     try {
-      const qv = await embedder.embedQuery(q);
-      vector = { store: vecStore, queryVec: qv };
-    } catch { /* 向量失败不阻塞词面 */ }
-  }
-  const r = search({ roots: libs, keywords: q.split(/\s+/).filter(Boolean), vector });
-  audit.logSearch(user, q, libs.map(p => relative2(p)));
-  res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify({ results: r.results, total: r.total }));
-}
-function relative2(abs) {
-  for (const [name, path] of Object.entries(libPaths)) {
-    if (abs.startsWith(path)) return name;
-  }
-  return abs;
+      if (url.pathname === "/" || url.pathname === "/index.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(page);
+        return;
+      }
+      if (url.pathname === "/api/search") return await handleSearch(req, res, url);
+      if (url.pathname === "/api/health") {
+        sendJson(res, 200, {
+          ok: true,
+          cwd: process.cwd(),
+          libPaths,
+          vector: !!vecStore,
+          sessionArchive: true,
+        });
+        return;
+      }
+      if (url.pathname === "/api/session") return await handleSession(req, res, url);
+      sendJson(res, 404, { error: "not found" });
+    } catch (error) {
+      const validation = /^session-(archive|compress):/.test(error.message || "");
+      sendJson(res, error.status || (validation ? 400 : 500), { ok: false, error: error.message });
+    }
+  };
 }
 
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
-  try {
-    if (url.pathname === "/" || url.pathname === "/index.html") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(STATIC_HTML);
-      return;
-    }
-    if (url.pathname === "/api/search") return await handleSearch(req, res, url);
-    if (url.pathname === "/api/health") {
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ ok: true, cwd: process.cwd(), libPaths, vector: !!vecStore }));
-      return;
-    }
-    res.writeHead(404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "not found" }));
-  } catch (error) {
-    res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ error: error.message }));
+async function startCli() {
+  const argv = process.argv.slice(2);
+  const argOf = (name, fallback) => {
+    const i = argv.indexOf(`--${name}`);
+    return i >= 0 ? argv[i + 1] : fallback;
+  };
+  const configPath = argOf("config", process.env.ENTERPRISE_CONFIG);
+  const port = Number(argOf("port", process.env.PORT ?? 8766));
+  if (!configPath || !existsSync(configPath)) {
+    console.error("enterprise: 需要 --config <workspace.json 路径>（或环境变量 ENTERPRISE_CONFIG）");
+    process.exit(1);
   }
-});
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  const dataBase = resolve(argOf("data", process.env.ENTERPRISE_DATA ?? dirname(configPath)));
+  const libPaths = resolveLibPaths(config, dataBase);
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`enterprise: http://127.0.0.1:${PORT} | libs: ${Object.keys(libPaths).join(", ") || "无"} | vector: ${vecStore ? "on" : "off"}`);
-});
+  let vecStore = null, embedder = null;
+  const vecDir = argOf("vec", process.env.ENTERPRISE_VEC);
+  if (vecDir && existsSync(vecDir)) {
+    try {
+      vecStore = new LocalFileStore(vecDir, { dim: 512 }).load();
+      embedder = await createEmbedder({
+        backend: "transformers.js", offline: true,
+        cacheDir: argOf("cache-dir", process.env.ENTERPRISE_CACHE),
+        remoteHost: process.env.HF_ENDPOINT,
+      });
+      console.log("enterprise: 向量路已启用");
+    } catch (error) {
+      console.log("enterprise: 向量路未启用（" + error.message + "），纯词面检索照常");
+    }
+  }
+
+  const audit = new AuditLog(join(dataBase, "audit", "audit.jsonl"));
+  const handler = createEnterpriseHandler({ config, dataBase, audit, vecStore, embedder });
+  const server = createServer(handler);
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`enterprise: http://127.0.0.1:${port} | libs: ${Object.keys(libPaths).join(", ") || "无"} | vector: ${vecStore ? "on" : "off"}`);
+  });
+}
+
+const invokedAsCli = process.argv[1]
+  && process.argv[1].replace(/\\/g, "/").endsWith("server/enterprise.mjs");
+if (invokedAsCli) {
+  startCli().catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+}

@@ -1,0 +1,222 @@
+/**
+ * 会话归档经 MCP 调用。不安装可选依赖，也不访问网络。
+ * 语料全部虚构。检索分数钉死发生日和 now，避免 mtime 略晚于 now 时
+ * 时间先验在 1.0 与 1.25 之间闪烁（词面分大约 2.5 对 3.1）。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { search } from "../engine/core.mjs";
+import { callTool } from "../mcp/server.mjs";
+
+const SERVER = fileURLToPath(new URL("../mcp/server.mjs", import.meta.url));
+const DIRS = [];
+
+function scratch() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duiying-mcp-sess-"));
+  DIRS.push(dir);
+  return dir;
+}
+test.after(() => {
+  for (const dir of DIRS) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("版本号仍是 0.5.0-enterprise-preview，且未新增必要依赖", () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(pkg.version, "0.5.0-enterprise-preview");
+  assert.equal(pkg.dependencies, undefined);
+  assert.deepEqual(pkg.optionalDependencies, { minisearch: "7.2.0" });
+  const archiveSrc = fs.readFileSync(new URL("../engine/session-archive.mjs", import.meta.url), "utf8");
+  const serverSrc = fs.readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8");
+  assert.equal(/fetch\s*\(|openai|chat\/completions|node:http/.test(archiveSrc), false);
+  assert.equal(/fetch\s*\(|openai|chat\/completions/.test(serverSrc), false);
+  assert.equal(serverSrc.includes("ingest("), true);
+  const branch = serverSrc.slice(serverSrc.indexOf('name === "session_archive"'));
+  assert.equal(branch.includes("ingest("), false);
+});
+
+test("MCP session_archive：追加、压缩、检索与视图可调用，且不代写摘要", async () => {
+  const archive = scratch();
+  const appended = await callTool("session_archive", {
+    action: "append",
+    archive_root: archive,
+    session_id: "青岚演练",
+    messages: [
+      { role: "user", content: "旧原文：连接池上限是 20" },
+      { role: "assistant", content: "先记下来，稍后压缩。" },
+    ],
+    meta: { agent: "部门助手" },
+  });
+  assert.equal(appended.isError, undefined);
+  assert.match(appended.text, /已追加 2 条/);
+
+  const missing = await callTool("session_archive", {
+    action: "compress",
+    archive_root: archive,
+    session_id: "青岚演练",
+    range: [{ role: "user", content: "旧原文：连接池上限是 20" }],
+  });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /summary 必填/);
+  assert.equal(fs.readdirSync(archive).some(name => name.includes("archive")), false);
+
+  const compressed = await callTool("session_archive", {
+    action: "compress",
+    archive_root: archive,
+    session_id: "青岚演练",
+    summary: "已记下连接池上限，细节进归档。",
+    range: [
+      { role: "user", content: "旧原文：连接池上限是 20" },
+      { role: "assistant", content: "先记下来，稍后压缩。" },
+    ],
+  });
+  assert.equal(compressed.isError, undefined);
+  assert.match(compressed.text, /已压缩 2 条/);
+  assert.match(compressed.text, /连接池上限/);
+
+  const followed = await callTool("session_archive", {
+    action: "append",
+    archive_root: archive,
+    session_id: "青岚演练",
+    messages: [{ role: "user", content: "压缩之后才问部署窗口" }],
+  });
+  assert.equal(followed.isError, undefined);
+
+  const view = await callTool("session_archive", {
+    action: "view",
+    archive_root: archive,
+    session_id: "青岚演练",
+  });
+  assert.match(view.text, /摘要：已记下连接池上限/);
+  assert.match(view.text, /部署窗口/);
+  assert.equal(view.text.includes("旧原文"), false);
+
+  const found = await callTool("session_archive", {
+    action: "search",
+    archive_root: archive,
+    query: "连接池上限",
+  });
+  assert.match(found.text, /命中/);
+  assert.match(found.text, /连接池上限/);
+
+  const replay = await callTool("session_archive", {
+    action: "read",
+    archive_root: archive,
+    session_id: "青岚演练",
+  });
+  assert.match(replay.text, /旧原文/);
+
+  const listed = await callTool("session_archive", {
+    action: "list",
+    archive_root: archive,
+  });
+  assert.match(listed.text, /青岚演练/);
+
+  const mdFiles = fs.readdirSync(archive).filter(name => name.endsWith(".md"));
+  assert.deepEqual(mdFiles, []);
+});
+
+test("归档目录不存在时检索为空，不抛错", async () => {
+  const missing = path.join(scratch(), "no-such-archive");
+  assert.equal(fs.existsSync(missing), false);
+  const found = await callTool("session_archive", {
+    action: "search",
+    archive_root: missing,
+    query: "任何",
+  });
+  assert.equal(found.isError, undefined);
+  assert.match(found.text, /没有命中的会话归档/);
+  const listed = await callTool("session_archive", {
+    action: "list",
+    archive_root: missing,
+  });
+  assert.match(listed.text, /没有会话归档/);
+  assert.equal(fs.existsSync(missing), false);
+});
+
+test("MCP tools/list 含 session_archive，stdio 可调用", () => {
+  const archive = scratch();
+  const mcp = spawnSync(process.execPath, [SERVER], {
+    input: [
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "session_archive",
+          arguments: {
+            action: "append",
+            archive_root: archive,
+            session_id: "stdio",
+            messages: [{ role: "user", content: "虚构的码头值班记录" }],
+          },
+        },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "session_archive",
+          arguments: { action: "search", archive_root: archive, query: "码头值班" },
+        },
+      }),
+    ].join("\n") + "\n",
+    encoding: "utf8",
+  });
+  assert.equal(mcp.status, 0, mcp.stderr);
+  const msgs = {};
+  for (const line of mcp.stdout.trim().split("\n")) {
+    const message = JSON.parse(line);
+    msgs[message.id] = message;
+  }
+  assert.equal(msgs[1].result.serverInfo.name, "duiying-memory");
+  assert.equal(msgs[1].result.serverInfo.version, "0.5.0-enterprise-preview");
+  const names = msgs[2].result.tools.map(tool => tool.name);
+  assert.deepEqual(names, ["memory_surface", "memory_doctor", "memory_ingest", "session_archive"]);
+  const tool = msgs[2].result.tools.find(item => item.name === "session_archive");
+  assert.deepEqual(tool.inputSchema.properties.action.enum, [
+    "append", "compress", "search", "view", "read", "list",
+  ]);
+  assert.match(msgs[3].result.content[0].text, /已追加 1 条/);
+  assert.equal(msgs[3].result.isError, false);
+  assert.match(msgs[4].result.content[0].text, /码头值班/);
+});
+
+test("词面检索钉死发生日和 now 时，同一分数重复出现", async () => {
+  const dir = scratch();
+  const note = path.join(dir, "部署.md");
+  fs.writeFileSync(note, "# 部署\n\n部署方案写在青岚演练笔记里。\n");
+  const mtime = new Date("2026-05-15T00:00:00Z");
+  const nowMs = Date.parse("2026-06-01T00:00:00Z");
+  fs.utimesSync(note, mtime, mtime);
+  fs.mkdirSync(path.join(dir, ".duiying", "sessions"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, ".duiying", "sessions", "s.jsonl"),
+    JSON.stringify({ messages: [{ role: "user", content: "只在归档里的灯塔口令" }] }) + "\n",
+  );
+  const direct = search({
+    roots: [dir], keywords: ["部署方案"], queryText: "部署方案", nowMs, index: false,
+  });
+  const hooks = { nowMs };
+  const first = await callTool("memory_surface", {
+    query: "部署方案", root: [dir], index: false,
+  }, hooks);
+  const second = await callTool("memory_surface", {
+    query: "部署方案", root: [dir], index: false,
+  }, hooks);
+  assert.equal(direct.results.length, 1);
+  assert.equal(first.text, second.text);
+  assert.match(first.text, new RegExp(`相关度 ${direct.results[0].score}`));
+  assert.match(first.text, /部署\.md/);
+  const hidden = await callTool("memory_surface", {
+    query: "灯塔口令", root: [dir], index: false,
+  }, hooks);
+  assert.match(hidden.text, /没有命中的记忆/);
+});
