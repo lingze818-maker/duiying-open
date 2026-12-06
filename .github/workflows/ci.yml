@@ -130,6 +130,9 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m pytest -q
+      - name: 接通验收（会话层 → 本仓引擎，不需要模型 Key）
+        working-directory: session
+        run: python scripts/check_engine.py
 
   audit:
     runs-on: ubuntu-latest

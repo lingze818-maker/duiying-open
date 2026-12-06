@@ -6,6 +6,8 @@
 
 ## 运行
 
+从克隆到跑通一次检索的完整步骤见 [`docs/enterprise-quickstart.md`](docs/enterprise-quickstart.md)。
+
 需要 Python 3.10+ 和 Node 18+（检索打开时才调用 Node）。
 
 ```bash
@@ -41,7 +43,9 @@ cd session
 python -m pytest
 ```
 
-根目录的 Node 测试仍然是 `npm test`。CI 里会话测试是单独的 `session (pytest)` 作业。
+接通验收（不需要模型 Key）：`python scripts/check_engine.py`——确认会话层调到的是仓库根目录的 `engine/surface.mjs`，并用示例语料跑通一次检索。
+
+根目录的 Node 测试仍然是 `npm test`。CI 里会话测试是单独的 `session (pytest)` 作业，同作业里也跑 `check_engine.py`。
 
 规格在 `docs/specs/state-aware-compaction.md`。压缩质量样本在 `tests/fixtures/compaction_samples/`，每份都标了 `fictional: true`。量尺测试里有两条虚构的盘符切分/穿越用例，不是本机路径。
 
