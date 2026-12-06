@@ -1,0 +1,14 @@
+{
+  "id": "mixed-cat-and-fix",
+  "scenario": "chitchat-with-task",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "今天带橘子去打疫苗了，它现在 4.6 公斤，医生说有点胖。"},
+    {"role": "assistant", "content": "4.6 公斤确实该控制了，猫粮减到每天 60 克试试？疫苗本上这次登记的是 2026-11-03 吧？"},
+    {"role": "user", "content": "对，下一针约在 2027-02-03。哦对了，工作上的事：解析器有个 bug，在 src/parser.py 第 218 行，空行会被吞掉，优先级 P2。"},
+    {"role": "assistant", "content": "收到，src/parser.py 第 218 行吞空行，P2。我下午修，修完补个 tests/test_parser.py 的用例。"},
+    {"role": "user", "content": "好。橘子的减肥目标定 4.2 公斤，三个月内。"},
+    {"role": "assistant", "content": "行，目标 4.2 公斤。我去改 parser 了。"}
+  ],
+  "summary": "闲聊：猫（橘子）体重 4.6 公斤，目标三个月内减到 4.2 公斤，猫粮减到每天 60 克；疫苗登记于 2026-11-03，下一针约 2027-02-03。任务：src/parser.py 第 218 行吞空行的 bug（优先级 P2）待修，修完在 tests/test_parser.py 补用例。"
+}

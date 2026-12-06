@@ -1,0 +1,12 @@
+{
+  "id": "dense-release-notes",
+  "scenario": "number-path-heavy",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "把 3.7.2 的发布要点记一下，我回头写进 docs/changelog.md。"},
+    {"role": "assistant", "content": "3.7.2（2026-10-28 发布）要点：一，新增流式重试，PR 412；二，修复 src/api/v3/routes.py 的空指针，PR 417；三，依赖升级到 httpx 0.27.2；四，本期投入 12.5 小时，测试覆盖 96.4%。"},
+    {"role": "user", "content": "下一版 3.8.0 计划什么时候？"},
+    {"role": "assistant", "content": "暂定 2026-11-20，先做 docs/roadmap.md 里的两项：离线模式，和 src/sync/engine.py 的增量同步。"}
+  ],
+  "summary": "版本 3.7.2 于 2026-10-28 发布，要点：新增流式重试（PR 412）；修复 src/api/v3/routes.py 的空指针（PR 417）；httpx 升级到 0.27.2；投入 12.5 小时，测试覆盖 96.4%。待办：把要点写入 docs/changelog.md。下一版 3.8.0 暂定 2026-11-20，内容见 docs/roadmap.md：离线模式，以及 src/sync/engine.py 的增量同步。"
+}

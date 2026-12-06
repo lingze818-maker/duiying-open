@@ -1,0 +1,14 @@
+{
+  "id": "tool-heavy-file-edit",
+  "scenario": "tool-heavy",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "把 config/worker.yaml 里的端口从 8765 改成 9000，超时从 30 秒改成 45 秒。"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\": \"config/worker.yaml\"}"}}]},
+    {"role": "tool", "tool_call_id": "c1", "content": "server:\n  port: 8765\n  timeout: 30\n  retries: 3\n"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "write_file", "arguments": "{\"path\": \"config/worker.yaml\", \"content\": \"server:\\n  port: 9000\\n  timeout: 45\\n  retries: 3\\n\"}"}}]},
+    {"role": "tool", "tool_call_id": "c2", "content": "已写入 config/worker.yaml，共 4 行。"},
+    {"role": "assistant", "content": "改好了：config/worker.yaml 的端口 8765 → 9000，超时 30 → 45 秒，retries 3 没动。"}
+  ],
+  "summary": "配置修改：config/worker.yaml 中 server.port 由 8765 改为 9000，timeout 由 30 改为 45，retries 保持 3；写回后文件共 4 行。已完成。"
+}

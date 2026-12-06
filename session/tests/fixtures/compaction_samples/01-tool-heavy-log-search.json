@@ -1,0 +1,14 @@
+{
+  "id": "tool-heavy-log-search",
+  "scenario": "tool-heavy",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "帮我把 2026-11-18 那天关于数据库备份的日志找出来，我记得是晚上九点多写的。"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "search_log", "arguments": "{\"query\": \"数据库备份 失败 重试\", \"day\": \"2026-11-18\"}"}}]},
+    {"role": "tool", "tool_call_id": "c1", "content": "命中 1 条：logs/2026-11-18.jsonl 第 4271 行，21:05：备份任务失败一次，重试后成功，耗时 38 分钟。"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read_log", "arguments": "{\"file\": \"logs/2026-11-18.jsonl\", \"line\": 4271}"}}]},
+    {"role": "tool", "tool_call_id": "c2", "content": "原文：备份任务 job-87 在 21:05 失败（错误码 5023），自动重试一次成功，总耗时 38 分钟。"},
+    {"role": "assistant", "content": "找到了。那天的备份在 21:05 失败过一次，错误码 5023，重试后成功，前后 38 分钟。原文在 logs/2026-11-18.jsonl 第 4271 行。"}
+  ],
+  "summary": "日志检索（2026-11-18）：命中 1 条。数据库备份任务 job-87 当晚 21:05 失败一次，错误码 5023，自动重试后成功，总耗时 38 分钟。原文见 logs/2026-11-18.jsonl 第 4271 行。未完成事项：无。"
+}

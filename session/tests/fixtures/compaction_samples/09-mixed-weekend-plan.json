@@ -1,0 +1,14 @@
+{
+  "id": "mixed-weekend-plan",
+  "scenario": "chitchat-with-task",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "周六去爬山怎么样？那座山海拔 872 米，来回大概 6 小时。"},
+    {"role": "assistant", "content": "好啊，海拔 872 米不算高，6 小时够用。几点出发？"},
+    {"role": "user", "content": "07:20 出发吧。对了，出发前记得把 notes/trip.md 的装备清单补上雨衣和 2 升水。"},
+    {"role": "assistant", "content": "记住了：notes/trip.md 补雨衣和 2 升水。我建议再带一份 notes/food.md 里的路餐，上次那份三明治配方不错。"},
+    {"role": "user", "content": "行，就按 notes/food.md 的来。山顶温度比山下低 7.5 度，带件外套。"},
+    {"role": "assistant", "content": "好，07:20 出发，外套带着。清单我今晚补到 notes/trip.md。"}
+  ],
+  "summary": "周末爬山计划：海拔 872 米，往返约 6 小时，07:20 出发；山顶比山下低 7.5 度，带外套。待办：出发前在 notes/trip.md 的装备清单补雨衣和 2 升水；路餐按 notes/food.md 的配方。"
+}

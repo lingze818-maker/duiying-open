@@ -212,6 +212,10 @@ node engine/surface.mjs --doctor --root ./我的记忆库
 - 通用 MCP 粘贴稿：[mcp/client.mcp.json](mcp/client.mcp.json)（`<插件目录>` 与 `<授权记忆根>` 换成实际路径；不绑定某一个前端）
 - [示例语料说明](examples/partner-xiaolin/README.md)
 
+## 会话服务
+
+仓库根目录是记忆检索引擎。[session/](session/README.md) 是单独的 Python 会话服务：对话压缩（状态感知 C1–C7）和调用本仓库 `engine/surface.mjs` 的检索接线。它不另带一份引擎，也不包含人格档案。测试在 `session/` 里用 pytest 跑，不进上面的 Node 测试。
+
 ## 路线图
 
 - [x] v0.2 批一：BM25 融合 / 时间先验 / 联想扩散 / 路标注入 / 措辞

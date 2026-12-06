@@ -207,6 +207,10 @@ none of it requires a model.
 - Generic MCP snippet: [mcp/client.mcp.json](mcp/client.mcp.json). Replace `<插件目录>` and `<授权记忆根>`. It is not tied to one host
 - [Sample corpus guide](examples/partner-xiaolin/README.md) (Chinese; the sample notes are in Chinese)
 
+## Session service
+
+The repository root is the memory retrieval engine. [session/](session/README.md) is a separate Python session service: dialog compression (state-aware C1–C7) and retrieval wired to this repo's `engine/surface.mjs`. It does not vendor a second copy of the engine and does not include a persona. Its tests run with pytest inside `session/` and are not part of the Node suite above.
+
 ## Roadmap
 
 - [x] v0.2 batch 1: BM25 fusion / time prior / associative diffusion / landmark injection / injection hint

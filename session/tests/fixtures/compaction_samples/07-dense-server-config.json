@@ -1,0 +1,12 @@
+{
+  "id": "dense-server-config",
+  "scenario": "number-path-heavy",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "那台机器上的应用配置在哪？"},
+    {"role": "assistant", "content": "配置在 /etc/atlas/config.yaml，错误日志在 /var/log/atlas/error.log。对外端口 443，内部管理端口 8443，健康检查超时 0.25 秒。"},
+    {"role": "user", "content": "日志保留多久？"},
+    {"role": "assistant", "content": "/var/log/atlas/error.log 轮转保留 14 天，单文件上限 200 MB。另外 /etc/atlas/limits.conf 里把连接数限制在 1024。"}
+  ],
+  "summary": "配置位置：应用配置 /etc/atlas/config.yaml，错误日志 /var/log/atlas/error.log（轮转保留 14 天，单文件上限 200 MB），连接数上限 1024 见 /etc/atlas/limits.conf。对外端口 443，管理端口 8443，健康检查超时 0.25 秒。"
+}

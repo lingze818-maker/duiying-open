@@ -1,0 +1,12 @@
+{
+  "id": "dense-schedule",
+  "scenario": "number-path-heavy",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "下周的安排：周一 09:30 站会，周二 14:00 评审，评审材料在 docs/reviews/2026-12-15.md。"},
+    {"role": "assistant", "content": "记下了：2026-12-14 09:30 站会；2026-12-15 14:00 评审，材料 docs/reviews/2026-12-15.md。"},
+    {"role": "user", "content": "周五 2026-12-18 下午 16:30 还有个外部会议，地点在三楼会议室 B，要带投影转接头。"},
+    {"role": "assistant", "content": "已加入：2026-12-18 16:30 外部会议，三楼会议室 B，带投影转接头。要提前 20 分钟提醒你吗？"}
+  ],
+  "summary": "下周日程：2026-12-14 09:30 站会；2026-12-15 14:00 评审，材料 docs/reviews/2026-12-15.md；2026-12-18 16:30 外部会议，地点三楼会议室 B，需带投影转接头。待确认：是否提前 20 分钟提醒。"
+}
