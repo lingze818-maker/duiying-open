@@ -17,6 +17,8 @@ def _patterns() -> list[tuple[re.Pattern[str], str]]:
         _s(0x7075, 0x6CFD),
         _s(0x6234, 0x601D, 0x9E92),
         _s(0x90A3, 0x523B, 0x590F),
+        _s(0x938F, 0x8679),
+        _s(0x938F, 0x749F),
         _s(0x9364, 0x8679),
         _s(0x9364, 0x749F),
         _s(0x946B, 0x8679),
@@ -66,6 +68,24 @@ def _fictional_path_fixture(rel: str, line: str) -> bool:
     secret = _s(0x43, 0x3A, 0x5C, 0x5C) + "secret"
     atlas = _s(0x44, 0x3A, 0x5C) + "atlas"
     return secret in line or atlas in line or ("atlas" in line and "trip.md" in line)
+
+
+def test_名字模式盖住正确写法和已收录的错写():
+    name_re = next(pattern for pattern, label in _patterns() if label == "name")
+    required = (
+        (0x938F, 0x8679),
+        (0x938F, 0x749F),
+        (0x9364, 0x8679),
+        (0x9364, 0x749F),
+        (0x946B, 0x8679),
+        (0x946B, 0x749F),
+    )
+    missed = [
+        "+".join(f"U+{code:04X}" for code in pair)
+        for pair in required
+        if not name_re.search(_s(*pair))
+    ]
+    assert missed == []
 
 
 def test_session树没有私人称谓密钥和本机路径():
