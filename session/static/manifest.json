@@ -1,0 +1,10 @@
+{
+  "name": "对影",
+  "short_name": "对影",
+  "description": "举杯邀明月，对影成三人",
+  "start_url": "/",
+  "display": "browser",
+  "background_color": "#F5F0E8",
+  "theme_color": "#B1D5C8",
+  "lang": "zh-CN"
+}

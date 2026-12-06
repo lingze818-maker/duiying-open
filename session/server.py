@@ -40,7 +40,9 @@ from tools.llm_route import (
     zhipu_api_key,
 )
 from tools.net_env import apply_bypass_env, create_api_client
+from tools.index_roots import skill_index_roots
 from tools.open_surface import load_open_surface_cfg, prefetch_open_surface
+from tools.retrieval.local_fts import search_local
 from tools.trace import ToolTrace, traces_to_meta
 
 ROOT = Path(__file__).resolve().parent
@@ -154,6 +156,12 @@ def inject_memory(
         "weak_hit": False,
         "context": "",
     }
+    if dialog and skill_index_roots():
+        memory_text, memory_ok = search_local(str(dialog[-1].get("content") or "")[:80])
+        if memory_ok:
+            parts.append(memory_text)
+            retrieval["attempted"] = True
+            retrieval["injected"] = True
     block, surface_traces = prefetch_open_surface(
         dialog=dialog,
         chat_mode="dev" if dev else "companion",
@@ -379,6 +387,10 @@ async def index() -> HTMLResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
+    from tools.events.config import events_enabled
+    from tools.mcp.config import mcp_enabled
+    from tools.verbatim_sources import verbatim_enabled
+
     surface = load_open_surface_cfg()
     companion = companion_block(API_CFG)
     return {
@@ -392,6 +404,10 @@ async def health() -> dict[str, Any]:
         "open_surface": {"enabled": bool(surface.get("enabled")), "roots": len(surface.get("roots") or [])},
         "context_compress": _context_limits(),
         "tools_enabled": TOOLS_CFG.get("enabled", True),
+        "events_enabled": events_enabled(),
+        "mcp_enabled": mcp_enabled(),
+        "verbatim_enabled": verbatim_enabled(),
+        "im_enabled": bool((CONFIG.get("im") or {}).get("enabled", False)),
     }
 
 

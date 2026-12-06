@@ -2,7 +2,7 @@
 
 这里是会话层，不是记忆引擎。记忆检索仍是仓库根目录的 Node 引擎（BM25 / MiniSearch）。本目录是 Python / FastAPI 服务：长对话的机械兜底、模型驱动压缩（状态感知 C1–C7），以及把检索接到根目录的 `engine/surface.mjs`。
 
-不另带一份引擎，不包含人格档案、真实对话、游戏、房间或桌面壳。人设钩子在 `persona/HOOK.md`，默认关闭。
+不另带一份引擎，也不包含人格档案或真实对话。人设钩子在 `persona/HOOK.md`，默认关闭。即时通讯、改文件和跑命令也默认关闭。
 
 ## 运行
 
@@ -45,9 +45,17 @@ python -m pytest
 
 规格在 `docs/specs/state-aware-compaction.md`。压缩质量样本在 `tests/fixtures/compaction_samples/`，每份都标了 `fictional: true`。量尺测试里有两条虚构的盘符切分/穿越用例，不是本机路径。
 
-## 这批没有带上的
+## 企业模块
 
-- 即时通讯、桌面（Tauri）、游戏、房间
-- 私人记忆、真实日志、微调样本、模型附件
-- 第二份检索引擎
-- 人格文件；只留禁用的空钩子
+- `tools/retrieval/`：本地 Markdown、逐字日志、工作区文件的 SQLite FTS。文件通道默认关，也不会去扫桌面。
+- `tools/events/`：事件库。只去掉空摘要和完全重复，没有私人日志过滤。
+- `tools/mcp/`：会话侧 MCP 客户端。预设指向仓库根目录的记忆引擎，记录之前要确认，不自动安装。
+- `tools/im/`：可插拔渠道，默认关。QQ 只认环境变量，不带 SDK 和账号。
+- `tools/dev_tools.py` 与 `toolbox_runner.py`：改文件、跑命令默认关。
+- `agents/`、`memory/`、`safety/`、`api/`：进程内分发、空的记忆层、确认门、只从环境变量读密钥。
+- `desktop/`：Tauri 壳，打开本机会话服务。没有图标，也没有写死本机目录。
+- `static/manifest.json`：网页清单。
+
+## 仍然没有
+
+游戏、房间、人格文件、真实对话和日志、微调样本、模型附件、交接文档、私人关系或情绪路由、从某个人唤醒的模块、外部技能库同步、第二份检索引擎、绑定某一台机器的定时任务和远程组网说明。QQ 官方机器人 SDK 没有打进来。

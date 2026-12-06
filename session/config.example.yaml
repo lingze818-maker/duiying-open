@@ -1,5 +1,5 @@
 # 复制为 config.yaml 后再改。config.yaml 不进仓库。
-# 这里没有人格、亲密或私人目录。companion 默认关闭。
+# 这里没有人格、亲密或私人目录。companion、即时通讯、事件抽取和本机命令默认关闭。
 
 server:
   host: 127.0.0.1
@@ -27,8 +27,12 @@ context:
   chars_per_token: 2
 
 memory:
+  retrieval_backend: local
   retrieval_context_turns: 4
   retrieval_assistant_tail: 240
+  layers: []
+  keep_layers_on_compress: false
+  index_roots: []
   open_surface:
     enabled: false
     # 留空则用仓库根目录的 engine/surface.mjs，不在 session 里再放一份引擎。
@@ -41,14 +45,37 @@ memory:
     gate: true
     rerank: false
 
+verbatim:
+  enabled: false
+  sources: []
+
+files:
+  enabled: false
+  index_roots: []
+
+events:
+  enabled: false
+
+mcp:
+  enabled: false
+  servers: []
+
+im:
+  enabled: false
+  qq:
+    enabled: false
+
 tools:
   enabled: true
+  dev_enabled: false
+  toolbox_enabled: false
   agent_loop: true
   max_rounds: 5
   force_tools_on_factual: false
   skip_model_tools_if_prefetch: true
   tool_choice_required: false
   tool_choice_required_actions: false
+  tasks: []
 
 network:
   api_proxy_mode: direct
