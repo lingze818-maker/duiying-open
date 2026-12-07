@@ -7,6 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { ingest } from "./ingest.mjs";
 import { search } from "./core.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const CLI = fileURLToPath(new URL("./ingest.mjs", import.meta.url));
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "duiying-ingest-"));
@@ -359,5 +363,27 @@ test("只撤后再删：已沉默的条目仍能定位并删除；先被勘误�
   const gone = ingest({ root, removal: true, replaces: oldRel, purge: true });
   assert.deepEqual(gone.removal, { target: oldRel, action: "purged" });
   assert.equal(fs.existsSync(path.join(root, oldRel)), false);
+});
+
+test("CLI：--removal 只删或只撤，不必带摘要与正文；输出与报错说人话", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const run = args => spawnSync(process.execPath, [CLI, "--root", root, ...args], { encoding: "utf8" });
+
+  const hushed = run(["--removal", "--replaces", oldRel]);
+  assert.equal(hushed.status, 0, hushed.stderr);
+  assert.match(hushed.stdout, /不再被提起/);
+  assert.ok(fs.existsSync(path.join(root, oldRel)), "没说删，文件还在");
+
+  const gone = run(["--removal", "--replaces", oldRel, "--purge"]);
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.match(gone.stdout, /已删除/);
+  assert.equal(fs.existsSync(path.join(root, oldRel)), false);
+
+  const noTarget = run(["--removal"]);
+  assert.equal(noTarget.status, 1);
+  assert.equal(noTarget.stdout, "", "失败时不打印成功行");
+  assert.match(noTarget.stderr, /什么也没/);
 });
 

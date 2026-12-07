@@ -226,3 +226,118 @@ test("词面检索钉死发生日和 now 时，同一分数重复出现", async 
   }, hooks);
   assert.match(hidden.text, /没有命中的记忆/);
 });
+
+// ---- 改错与删除按人的说法走：工具说明、结果文本、报错。语料虚构 ----
+
+function seeded() {
+  const root = scratch();
+  const oldRel = "ingest/zcode/2026-10-18-旧结论.md";
+  const oldFile = path.join(root, oldRel);
+  fs.mkdirSync(path.dirname(oldFile), { recursive: true });
+  fs.writeFileSync(
+    oldFile,
+    "---\nchannel: zcode\ndate: 2026-10-18\n---\n\n# 缓存选型定为 Redis\n\n早期按 Redis 准备。\n",
+    "utf8",
+  );
+  return { root, oldRel, oldFile };
+}
+
+test("「写错了，改成……」：正确内容记下，写错的那条不再被提起、文件留着", async () => {
+  const { root, oldRel, oldFile } = seeded();
+  const r = await callTool("memory_ingest", {
+    root: [root], channel: "zcode", summary: "缓存选型改为 SQLite",
+    content: "人类确认：是 SQLite，不是 Redis。",
+    correction: true, replaces: oldRel,
+  });
+  assert.equal(r.isError, undefined, r.text);
+  assert.match(r.text, /不再被提起/);
+  assert.match(r.text, /留着/);
+  assert.equal(fs.existsSync(oldFile), true, "人没说删，旧文件保留");
+  assert.match(fs.readFileSync(oldFile, "utf8"), /suppress: true/);
+  const found = await callTool("memory_surface", { query: "Redis", root: [root] });
+  assert.equal(found.text.includes(oldRel), false, "写错的那条不再出现");
+  assert.match(found.text, /SQLite/);
+});
+
+test("「改成……，旧的删掉」：正确内容记下，写错的那条被删除", async () => {
+  const { root, oldRel, oldFile } = seeded();
+  const r = await callTool("memory_ingest", {
+    root: [root], channel: "zcode", summary: "缓存选型改为 SQLite",
+    content: "人类确认：是 SQLite，不是 Redis。",
+    correction: true, replaces: oldRel, purge: true,
+  });
+  assert.equal(r.isError, undefined, r.text);
+  assert.match(r.text, /已删除/);
+  assert.equal(fs.existsSync(oldFile), false, "人明确说删，旧文件物理删除");
+  assert.match((await callTool("memory_surface", { query: "SQLite", root: [root] })).text, /SQLite/);
+});
+
+test("「把这条删掉」：不必再写正确内容，直接删除，也不留下假笔记", async () => {
+  const { root, oldRel, oldFile } = seeded();
+  const r = await callTool("memory_ingest", { root: [root], removal: true, replaces: oldRel, purge: true });
+  assert.equal(r.isError, undefined, r.text);
+  assert.match(r.text, /已删除/);
+  assert.equal(fs.existsSync(oldFile), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(oldFile)), [], "没有新写任何笔记");
+});
+
+test("「先别删，留着」：只撤出检索面，文件保留", async () => {
+  const { root, oldRel, oldFile } = seeded();
+  const r = await callTool("memory_ingest", { root: [root], removal: true, replaces: oldRel });
+  assert.equal(r.isError, undefined, r.text);
+  assert.match(r.text, /不再被提起/);
+  assert.match(r.text, /留着/);
+  assert.equal(fs.existsSync(oldFile), true);
+  assert.match(fs.readFileSync(oldFile, "utf8"), /早期按 Redis 准备/);
+  assert.equal((await callTool("memory_surface", { query: "Redis", root: [root] })).text.includes(oldRel), false);
+});
+
+test("memory_ingest 的说明按人的说法写：不必会参数名，目标从检索结果取，拿不准就停手", () => {
+  const mcp = spawnSync(process.execPath, [SERVER], {
+    input: [
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    ].join("\n") + "\n",
+    encoding: "utf8",
+  });
+  assert.equal(mcp.status, 0, mcp.stderr);
+  const tool = mcp.stdout.trim().split("\n").map(l => JSON.parse(l)).find(m => m.id === 2)
+    .result.tools.find(t => t.name === "memory_ingest");
+  const d = tool.description;
+  const p = tool.inputSchema.properties;
+  // 只删或只撤时不带摘要和来源：schema 不再把它们列为必填，由引擎按意图校验
+  assert.equal((tool.inputSchema.required || []).includes("summary"), false);
+  assert.equal((tool.inputSchema.required || []).includes("channel"), false);
+  assert.match(d, /写错了/);
+  assert.match(d, /删掉/);
+  assert.match(d, /先别删/);
+  assert.match(d, /memory_surface/, "要写明目标路径从检索结果里取");
+  assert.match(d, /停手|不猜|不要猜/);
+  assert.match(d, /都不给，仍是只追加/);
+  assert.match(d, /只给其中一个会拒绝，并且不改库/);
+  assert.equal(p.removal.type, "boolean");
+  // purge 不是人必须学会的口令
+  assert.doesNotMatch(`${d}${p.purge.description}`, /必须[^。；;]*purge/);
+  assert.doesNotMatch(`${d}${p.purge.description}${p.removal.description}`, /必须会|学会了才能/);
+});
+
+test("报错说人话：先说库怎么样，参数名只作细节；缺一不改库", async () => {
+  const { root, oldRel, oldFile } = seeded();
+  const before = fs.readFileSync(oldFile, "utf8");
+  const cases = [
+    [{ root: [root], channel: "zcode", summary: "新结论", content: "x", replaces: oldRel }, /什么也没/],
+    [{ root: [root], channel: "zcode", summary: "新结论", content: "x", correction: true }, /什么也没/],
+    [{ root: [root], removal: true }, /什么也没/],
+    [{ root: [root], removal: true, replaces: "../outside.md", purge: true }, /什么也没/],
+    [{ root: [root], removal: true, replaces: "ingest/zcode/没有这篇.md", purge: true }, /没找到|不存在/],
+    [{ root: [root], channel: "zcode", summary: "新结论", content: "x", correction: true, removal: true, replaces: oldRel }, /什么也没/],
+  ];
+  for (const [args, expected] of cases) {
+    const r = await callTool("memory_ingest", args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.match(r.text, expected, r.text);
+    assert.equal(r.text.startsWith("✗"), false, "报错文本不带命令行符号");
+  }
+  assert.equal(fs.readFileSync(oldFile, "utf8"), before, "旧条目没动");
+  assert.deepEqual(fs.readdirSync(path.dirname(oldFile)), [path.basename(oldFile)], "没新写任何东西");
+});
