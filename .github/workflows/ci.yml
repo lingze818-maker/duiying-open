@@ -73,7 +73,7 @@ jobs:
       - name: 会话归档（MCP 与企业服务，零依赖）
         run: |
           set -o pipefail
-          node --test tests/session-archive.test.mjs tests/mcp-session.test.mjs tests/enterprise-session.test.mjs | tee session-archive.log
+          node --test tests/session-archive.test.mjs tests/mcp-session.test.mjs tests/enterprise-session.test.mjs tests/enterprise-write.test.mjs | tee session-archive.log
           node --input-type=module -e "
           import fs from 'node:fs';
           const t = fs.readFileSync('session-archive.log', 'utf8');
@@ -142,7 +142,7 @@ jobs:
       - name: 会话归档（MCP 与企业服务；不依赖 MiniSearch）
         run: |
           set -o pipefail
-          node --test tests/session-archive.test.mjs tests/mcp-session.test.mjs tests/enterprise-session.test.mjs | tee session-archive.log
+          node --test tests/session-archive.test.mjs tests/mcp-session.test.mjs tests/enterprise-session.test.mjs tests/enterprise-write.test.mjs | tee session-archive.log
           node --input-type=module -e "
           import fs from 'node:fs';
           const t = fs.readFileSync('session-archive.log', 'utf8');

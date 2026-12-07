@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>单位记忆库检索</title>
 <style>
-  :root { --ink: #1a2332; --gray: #5a6478; --line: #dde6f5; --bg: #f5f8ff; --accent: #2b5bd7; }
+  :root { --ink: #1a2332; --gray: #5a6478; --line: #dde6f5; --bg: #f5f8ff; --accent: #2b5bd7; --danger: #b4402f; }
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: var(--ink); background: #fff; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding-top: 12vh; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: var(--ink); background: #fff; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding-top: 12vh; padding-bottom: 8vh; }
   h1 { font-size: 22px; letter-spacing: 6px; color: var(--accent); margin-bottom: 4px; }
   .sub { color: var(--gray); font-size: 12px; margin-bottom: 32px; }
   .searchbox { display: flex; width: min(560px, 88vw); border: 2px solid var(--accent); border-radius: 6px; overflow: hidden; }
@@ -24,6 +24,15 @@
   .card .meta .lib { background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 1px 6px; margin-right: 6px; }
   .card .match { float: right; font-size: 11px; color: var(--accent); }
   .card .excerpt { font-size: 13.5px; line-height: 1.7; color: #333; white-space: pre-wrap; }
+  .actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .actions button { font-size: 12px; padding: 4px 12px; background: #fff; color: var(--accent); border: 1px solid var(--line); border-radius: 4px; }
+  .actions button.danger { color: var(--danger); }
+  .fixform { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+  .fixform textarea { width: 100%; min-height: 80px; border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; font: inherit; font-size: 13.5px; line-height: 1.6; resize: vertical; }
+  .fixform .row { margin-top: 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .fixform .row label { font-size: 12.5px; color: var(--gray); }
+  .fixform .row button { font-size: 13px; padding: 5px 16px; border-radius: 4px; }
+  .fixform .row button.cancel { background: #fff; color: var(--gray); border: 1px solid var(--line); }
   .empty { color: var(--gray); text-align: center; padding: 30px; }
 </style>
 </head>
@@ -34,7 +43,7 @@
     <input id="q" placeholder="输入关键词，检索授权范围内的记忆…" autofocus>
     <button id="go">检索</button>
   </div>
-  <div class="user">工号/姓名：<input id="user" placeholder="使用者">（检索记录会入审计日志）</div>
+  <div class="user">工号/姓名：<input id="user" placeholder="使用者">（检索与改动会入审计日志）</div>
   <div id="status"></div>
   <div id="results"></div>
 <script>
@@ -43,6 +52,31 @@ const userEl = document.getElementById("user");
 const statusEl = document.getElementById("status");
 const resultsEl = document.getElementById("results");
 const MATCH_LABEL = { semantic: "语义匹配", both: "词面+语义", lexical: "" };
+
+function esc(s) { const d = document.createElement("div"); d.textContent = String(s ?? ""); return d.innerHTML; }
+
+function cardHtml(x) {
+  const lib = x.lib ?? "";
+  return `
+      <div class="card" data-lib="${esc(lib)}" data-path="${esc(x.path)}">
+        <div class="title">${esc(x.title)}${x.match && MATCH_LABEL[x.match] ? `<span class="match">${MATCH_LABEL[x.match]}</span>` : ""}</div>
+        <div class="meta"><span class="lib">${esc(lib || "记忆库")}</span>${esc(x.date)}</div>
+        <div class="excerpt">${esc(x.excerpt ?? "")}</div>
+        <div class="actions">
+          <button data-act="correct">这条写错了，改成…</button>
+          <button data-act="remove" class="danger">把这条删掉</button>
+          <button data-act="hush">先别删，留着</button>
+        </div>
+        <div class="fixform" hidden>
+          <textarea placeholder="正确的内容是什么？写在这里。"></textarea>
+          <div class="row">
+            <button data-act="save">保存</button>
+            <label><input type="checkbox" class="purge"> 旧的也删掉（不勾就只让它不再被提起，文件留着）</label>
+            <button data-act="cancel" class="cancel">取消</button>
+          </div>
+        </div>
+      </div>`;
+}
 
 async function run() {
   const q = qEl.value.trim();
@@ -54,17 +88,55 @@ async function run() {
     const r = await fetch(url).then(x => x.json());
     if (r.note) { statusEl.textContent = r.note; return; }
     statusEl.textContent = r.results.length ? `共 ${r.results.length} 条结果` : "授权范围内没有找到相关内容";
-    resultsEl.innerHTML = r.results.map(x => `
-      <div class="card">
-        <div class="title">${esc(x.title)}${x.match && MATCH_LABEL[x.match] ? `<span class="match">${MATCH_LABEL[x.match]}</span>` : ""}</div>
-        <div class="meta"><span class="lib">${esc(x.root ?? "公共库")}</span>${esc(x.date)}</div>
-        <div class="excerpt">${esc(x.excerpt ?? "")}</div>
-      </div>`).join("");
+    resultsEl.innerHTML = r.results.map(cardHtml).join("");
   } catch (e) {
     statusEl.textContent = "检索失败：" + e.message;
   }
 }
-function esc(s) { const d = document.createElement("div"); d.textContent = String(s ?? ""); return d.innerHTML; }
+
+async function send(card, payload) {
+  const btn = card.querySelector(`button[data-act="${payload.intent === "correct" ? "save" : "remove"}"]`);
+  statusEl.textContent = "处理中…";
+  try {
+    const r = await fetch("/api/memory", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-enterprise-user": userEl.value || "anonymous" },
+      body: JSON.stringify({ lib: card.dataset.lib, target: card.dataset.path, ...payload }),
+    }).then(x => x.json());
+    statusEl.textContent = r.ok ? r.message : (r.error || "没能完成，什么也没改");
+    if (r.ok) run();
+  } catch (e) {
+    statusEl.textContent = "没能完成：" + e.message + "（什么也没改）";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+resultsEl.addEventListener("click", async e => {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  const card = btn.closest(".card");
+  if (!card) return;
+  const act = btn.dataset.act;
+  const form = card.querySelector(".fixform");
+  if (act === "correct") { form.hidden = false; form.querySelector("textarea").focus(); return; }
+  if (act === "cancel") { form.hidden = true; return; }
+  if (act === "save") {
+    const content = form.querySelector("textarea").value.trim();
+    if (!content) { statusEl.textContent = "还没写正确的内容。"; form.querySelector("textarea").focus(); return; }
+    await send(card, { intent: "correct", content, purge: form.querySelector(".purge").checked });
+    return;
+  }
+  if (act === "remove") {
+    if (!confirm("确定删除这条记忆？删除后不进回收站。只想让它暂时不被提起，请用「先别删，留着」。")) return;
+    await send(card, { intent: "remove", purge: true });
+    return;
+  }
+  if (act === "hush") {
+    await send(card, { intent: "remove", purge: false });
+  }
+});
+
 document.getElementById("go").addEventListener("click", run);
 qEl.addEventListener("keydown", e => { if (e.key === "Enter") run(); });
 </script>

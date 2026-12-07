@@ -1,10 +1,12 @@
 /**
  * server/enterprise.mjs — 企业记忆库检索服务（M2.5 最小 Web 入口）
  *
- * 一个零依赖 Node HTTP 服务：静态搜索页 + 检索 API + 会话归档 API。
+ * 一个零依赖 Node HTTP 服务：静态搜索页 + 检索 API + 会话归档 API + 改错/删除 API。
  * 架构纪律：权限在检索之前——身份经 resolveUserRoots 组装根集合，引擎只见授权范围；
  * 每次检索经 AuditLog 记录（谁/何时/查词截断，不记命中原文）。向量路可选：embedder 就绪才启用。
  * 会话归档走 engine/session-archive.mjs 的同一组动作，写在该库的 `.duiying/sessions`。
+ * 改错与删除直接调 engine/ingest.mjs（correction/removal + replaces），本文件不另写
+ * 覆写或删文件的逻辑；写之前要过该库的写权限（canWrite）。
  * 没有单独的归档页面。
  *
  * 环境变量：
@@ -22,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { search } from "../engine/core.mjs";
 import { resolveUserLibs, resolveUserRoots, canWrite } from "../engine/authz.mjs";
 import { AuditLog } from "../engine/audit.mjs";
+import { ingest } from "../engine/ingest.mjs";
 import { createEmbedder } from "../engine/embedding.mjs";
 import { LocalFileStore } from "../engine/vector-store.mjs";
 import {
@@ -37,6 +40,8 @@ const STATIC_FILE = join(HERE, "static", "index.html");
 const WRITE_ACTIONS = new Set(["append", "compress"]);
 const SINGLE_ACTIONS = new Set(["append", "compress", "view", "read"]);
 const BODY_LIMIT = 1_000_000;
+/** 改错/删除的两种明确意图。参数名只给接入方看，页面上是日常说法。 */
+const MEMORY_INTENTS = new Set(["correct", "remove"]);
 
 export function resolveLibPaths(config, dataBase) {
   const libPaths = {};
@@ -57,6 +62,12 @@ function sendJson(res, status, body) {
   if (res.writableEnded) return;
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
+}
+
+/** 新条目的短标题：取正确内容的第一行，去掉多余标记。 */
+function firstLine(text) {
+  const line = String(text ?? "").split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? "";
+  return line.replace(/^#+\s*/, "");
 }
 
 function readJsonBody(req) {
@@ -145,8 +156,126 @@ export function createEnterpriseHandler({
       vector,
       nowMs: pinnedNow,
     });
+    // 每条带上库名：页面要用它把「这条」交回写接口；绝对路径不上页面。
+    const results = r.results.map(x => ({ ...x, lib: libOf(x, libs) }));
     auditLog.logSearch(user, q, libs.map(p => relative2(p)));
-    sendJson(res, 200, { results: r.results, total: r.total });
+    sendJson(res, 200, { results, total: r.total });
+  }
+
+  /** 一条检索结果属于哪个库：有多根时看 root，单根时就是那一个。 */
+  function libOf(result, searchedRoots) {
+    const abs = result?.root
+      ? String(result.root)
+      : (searchedRoots.length === 1 ? String(searchedRoots[0]) : "");
+    for (const [name, path] of Object.entries(libPaths)) {
+      if (abs === path) return name;
+    }
+    return "";
+  }
+
+  /**
+   * 改错与删除：内部只调 engine/ingest.mjs，本文件不碰"怎么改、怎么删"。
+   * 请求：{ lib, intent: "correct"|"remove", target, content?, purge? }
+   *   intent=correct：人明确说「这条写错了，改成…」；content 是正确内容；purge 才删旧文件。
+   *   intent=remove ：人明确说「把这条删掉」或「先别删，留着」；不用 content；purge 才删。
+   * 没有明确意图、没有唯一目标、路径不合法、无写权限，一律拒绝并且不改库。
+   */
+  async function handleMemory(req, res, url) {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "改错与删除请用 POST /api/memory" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: "JSON 必须是对象" });
+      return;
+    }
+    const user = identityOf(req, url);
+    const lib = String(body.lib ?? "").trim();
+    const intent = String(body.intent ?? "").trim();
+    const target = String(body.target ?? "").trim();
+
+    if (!intent) {
+      sendJson(res, 400, { ok: false, error: "没说清是要改还是要删：改错说「这条写错了，改成…」，删除说「把这条删掉」或「先别删，留着」" });
+      return;
+    }
+    if (!MEMORY_INTENTS.has(intent)) {
+      sendJson(res, 400, { ok: false, error: "不认识的意图：只支持改错（correct）和删除或撤下（remove）" });
+      return;
+    }
+    if (!lib) {
+      sendJson(res, 400, { ok: false, error: "没说是哪个库：请从检索结果里带上它所在的库" });
+      return;
+    }
+    if (!target) {
+      sendJson(res, 400, { ok: false, error: "没说是哪一条：请从检索结果里指出目标" });
+      return;
+    }
+    if (body.purge !== undefined && typeof body.purge !== "boolean") {
+      sendJson(res, 400, { ok: false, error: "purge 只能是 true 或 false" });
+      return;
+    }
+    if (!readableLibs(user).includes(lib)) {
+      sendJson(res, 403, { ok: false, error: "没有这个库的读取权限，什么也没改" });
+      return;
+    }
+    if (!canWrite(user, lib, config)) {
+      sendJson(res, 403, { ok: false, error: "没有这个库的写权限，什么也没改" });
+      return;
+    }
+    const root = libPaths[lib];
+    if (!root) {
+      sendJson(res, 400, { ok: false, error: "这个库还没有配目录，什么也没改" });
+      return;
+    }
+    const purge = body.purge === true;
+    const content = typeof body.content === "string" ? body.content.trim() : "";
+
+    if (intent === "correct" && !content) {
+      sendJson(res, 400, { ok: false, error: "还没写正确的内容：只说删掉时请选「把这条删掉」，改错要给出改成什么" });
+      return;
+    }
+
+    let result;
+    if (intent === "correct") {
+      const summary = firstLine(content).slice(0, 40) || "改错";
+      result = ingest({
+        root,
+        channel: "enterprise",
+        summary,
+        content,
+        correction: true,
+        replaces: target,
+        purge,
+      });
+    } else {
+      result = ingest({ root, removal: true, replaces: target, purge });
+    }
+
+    if (result.error) {
+      sendJson(res, 400, { ok: false, error: result.error });
+      return;
+    }
+
+    const purged = intent === "correct"
+      ? result.correction?.action === "purged"
+      : result.removal?.action === "purged";
+    // 审计只记谁、何时、哪类动作、哪个库——不记被改的原文，也不记新写的内容。
+    auditLog.append({
+      user,
+      action: intent === "correct" ? "memory-correct" : "memory-remove",
+      lib,
+      purged,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      lib,
+      intent,
+      purged,
+      message: intent === "correct"
+        ? (purged ? "已改好：写错的那条已删除。" : "已改好：旧的那条不再被提起，文件还留着备查。")
+        : (purged ? "已删除这条记忆。" : "这条记忆不再被提起，文件还留着备查。"),
+    });
   }
 
   function relative2(abs) {
@@ -286,6 +415,7 @@ export function createEnterpriseHandler({
         return;
       }
       if (url.pathname === "/api/session") return await handleSession(req, res, url);
+      if (url.pathname === "/api/memory") return await handleMemory(req, res, url);
       sendJson(res, 404, { error: "not found" });
     } catch (error) {
       const validation = /^session-(archive|compress):/.test(error.message || "");
