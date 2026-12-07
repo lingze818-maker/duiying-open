@@ -336,6 +336,44 @@ export function isInactiveRelation(fm) {
 }
 
 /**
+ * 知识条目的审核状态（规格 2.2）。缺省 approved——现有条目没写这个键，行为不变。
+ * draft 草稿 / pending 待审 / approved 生效 / rejected 否掉 / expired 已作废。
+ */
+export const REVIEW_STATUSES = new Set(["draft", "pending", "approved", "rejected", "expired"]);
+
+/** 读审核状态。没写这个键的条目视为 approved；写成清单外的值也原样返回，由 isUnapproved 保守拦下。 */
+export function reviewStatusOf(fm) {
+  const f = fm || new Map();
+  return String(f.get("review_status") ?? "").trim().toLowerCase() || "approved";
+}
+
+/**
+ * 非 approved 的条目：不参与生产检索。与 no_index 机械上同效（连索引都不进），语义不同——
+ * no_index 是「人确认写错、撤下」，这里是「还没生效」。审核通过后重建索引即可用。
+ */
+export function isUnapproved(fm) {
+  return reviewStatusOf(fm) !== "approved";
+}
+
+/** 审核状态迁移：谁可以变成谁。expired 是终态，回滚靠写新条目取代，不把旧条目复活。 */
+const REVIEW_TRANSITIONS = {
+  draft: new Set(["pending", "approved", "rejected"]),
+  pending: new Set(["approved", "rejected"]),
+  approved: new Set(["rejected", "expired"]),
+  rejected: new Set(["pending", "approved"]),
+  expired: new Set([]),
+};
+
+/** 这个迁移允不允许。同状态返回 true（重复审核幂等，不算错）。 */
+export function canTransitionReview(from, to) {
+  const a = String(from ?? "").trim().toLowerCase();
+  const b = String(to ?? "").trim().toLowerCase();
+  if (!REVIEW_STATUSES.has(b)) return false;
+  if (a === b) return true;
+  return Boolean(REVIEW_TRANSITIONS[a]?.has(b));
+}
+
+/**
  * 不进索引标记。人确认写错、或要求只撤下的旧条目用 no_index: true（由 ingest 写上）：文件留着追溯，
  * 词面/向量索引都不收它，后续重建索引时也不会被重新收进去。与 suppress 的区别：suppress 是
  * 「检索面剔除、索引里可以留」，no_index 是「连索引都不进」。
@@ -359,6 +397,7 @@ export function applyMemoryState(docs, opts = {}) {
     const fm = d.fm || new Map();
     if (isSuppressed(fm, query)) continue;
     if (isInactiveRelation(fm)) continue; // 错误关系与已失效关系不上检索面
+    if (isUnapproved(fm)) continue; // 未生效的知识草稿不上检索面（索引那层已经不收了，这里双保险）
     // ⑥ 取代标记：降权 ×0.5，不消失，附注指向取代者。坏链是否展示由调用方按语料核对。
     const sup = fm.get("superseded_by");
     if (typeof sup === "string" && sup) {

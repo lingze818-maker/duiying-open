@@ -142,9 +142,21 @@ runAcceptance({
 
 - **生成**：`runDoctor` 增加一类报告 `knowledge_candidate`。输入是「AI Top5 + 采购最终选码 + 改码记录」；产出四类候选：品牌别名、品名同义词、同物异码、类目匹配规则。每条候选带：原始需求引用、Top5、最终选码、商品事实对比、出现次数、影响面。**只产草稿，不直接入库**；证据不足（<2 次独立出现且无人工确认）不产条目。
 - **落盘**：草稿经现有 `ingest()` 写成 `entry_kind: knowledge`、`review_status: draft` 的条目；正文保存证据，frontmatter 保存关系。
-- **审核**：`memory_ingest` 增加审核意图（人明确说「这条可以了」→`approve`；「这条否掉」→`reject`；「先别用」→`pending`）。审核只改 `review_status`，沿用现有「取代而非删除」。
-- **生效与回滚**：`approved` 即生效；回滚＝再写一条 `corrects` 旧条目的新条目并把旧条目标 `expired`，历史不删。
-- **审计**：每次审核记 `{user, action: "knowledge-review", from, to}`，不记正文。
+- **审核**：`ingest()` 的审核动作（MCP `memory_ingest` 的 `review` 参数）：人明确说「这条可以了」→`approve`；「这条否掉」→`reject`；「先别用」→`pending`。三种都要给 `replaces` 指向那一条。审核只改 `review_status` 与审核痕，不写新条目、不改正文；与改错、删除互斥（同给即拒绝）。
+
+  状态迁移有规矩（`engine/lib.mjs` 的 `canTransitionReview`）：
+
+  | 从 | 可以到 |
+  |---|---|
+  | `draft` | `pending`／`approved`／`rejected` |
+  | `pending` | `approved`／`rejected` |
+  | `approved` | `rejected`／`expired` |
+  | `rejected` | `pending`／`approved`（人改主意可以重审） |
+  | `expired` | 终态，不能改回来；回滚靠写新条目取代 |
+
+  同状态重复审核幂等（照常更新审核痕，不算错）。状态值与迁移都受控，非法时拒绝且不改文件。
+- **生效与回滚**：`approved` 即生效；非 `approved` 的条目**不进索引、也不参与生产检索**（`isUnapproved` 在索引全量与增量两处过滤，`applyMemoryState` 再滤一道），通过后重建索引即被提起。回滚＝`correction: true` 写一条 `corrects` 旧条目的新条目，同时 `expire_replaced: true` 把旧条目标 `expired`，历史不删。
+- **审计**：审核痕落在条目 frontmatter 的 `reviewed_at`／`reviewed_by` 两个键里——只记谁、何时与状态，不记正文。企业页侧的 `AuditLog` 由调用方补 `{user, action: "knowledge-review", from, to}`（步骤 9 接）。
 
 ### 2.5 召回诊断
 
@@ -162,7 +174,7 @@ runAcceptance({
 | A1 | 运行身份无法解析真值根 | `authz: truth root not resolvable by runtime users` |
 | A2 | 真值根误入运行根列表时检索与评测都报错 | `eval: truth root in runtime roots is rejected` |
 | A3 | 现有 frontmatter 条目（无新键）行为不变 | `state: legacy entries unaffected` |
-| A4 | `review_status: draft` 的条目不出现在生产检索 | `state: draft knowledge is not served` |
+| A4 | `review_status: draft` 的条目不出现在生产检索；索引路径与全量路径都不出现；审核通过后才被提起，转出 approved 又退出 | `审核: 草稿不上检索面，approve 之后才被提起；reject 与 pending 同样不提起`、`知识草稿不进索引，审核通过后重建才进；转出 approved 又退出` |
 | A5 | `relation_type: wrong/obsolete` 不参与召回、排序与判分：自己不上检索面，也不参与联想扩散、不把邻居带出。八类受控取值；计入同物命中的只有 `exact`／`recode`／`temp_to_formal`，`pack_diff` 要确认可换算；关系只写在 `knowledge` 条目上；关系目标的报错按「关系目标」说，不指向 `replaces` | `关系: wrong / obsolete 不上检索面，其余类型照常可检索`、`关系: 错误关系条目不参与联想扩散，带不出邻居`、`关系: 计入同物命中的只有完全同物、新旧编码、临时代码转正；包装差异要确认可换算`、`关系: 非法类型、缺目标、目标不存在、越界都拒绝且不改库` |
 | A6 | 编码口径 Top1/Top5 与手算一致 | `eval: code metrics match hand count` |
 | A7 | 同物口径同时输出，不得只出高的 | `eval: same-item metrics always reported` |
@@ -170,9 +182,9 @@ runAcceptance({
 | A9 | 缺 version 时双口径评测报错 | `eval: metrics require version` |
 | A10 | 真值冲突用例被剔除且记录条数 | `eval: excluded cases are counted` |
 | A11 | 知识草稿四类各能产出；证据不足不产 | `knowledge: candidates require evidence` |
-| A12 | 审核状态非法迁移被拒 | `knowledge: illegal transition rejected` |
-| A13 | 回滚后回到上一版且历史保留 | `knowledge: rollback keeps history` |
-| A14 | 审核审计不含正文 | `knowledge: audit has no content` |
+| A12 | 审核状态非法迁移被拒（已作废的不能改回来）；重复审核幂等；审核与改错/删除互斥；状态值受控 | `审核: 状态迁移有规矩——已作废的不能改回来，重复审核幂等；与改错删除互斥`、`审核: 草稿写入带 review_status，非法状态值拒绝且不写库` |
+| A13 | 回滚后回到上一版且历史保留（旧版全文在、继任指向在、旧版退出检索面） | `审核: 审核痕只有谁与何时，不含正文；回滚保留旧版全文与继任指向` |
+| A14 | 审核痕只有谁与何时，不含正文 | `审核: 审核痕只有谁与何时，不含正文；回滚保留旧版全文与继任指向` |
 | A15 | 检索结果带 `source_rank` 时分数与顺序不变 | `search: provenance does not change ranking` |
 | A16 | 三类归因在夹具上判定正确；证据不足标注 | `diagnose: three classes on fixture` |
 | A17 | 企业页与 MCP 的审核动作效果一致 | `enterprise: review action matches mcp` |

@@ -74,19 +74,26 @@ const TOOLS = [
   },
   {
     name: "memory_ingest",
-    description: "把一条记忆写进共享记忆库；也用来处理人指出写错或要删掉的旧条目。摘要由写入方负责（谁灌的谁写）；原文两种形态二选一：content 落盘灌库，或 source_path 路径标记（原文留原处，库只落薄条目）。channel=来源前端标识（如 zcode/codex/qq-bridge），event=内容事件标签（decision/meeting/insight…自由打）。写入后其他前端即可检索到。\n**人怎么说，就怎么做**（人不需要知道任何参数名，由你来填）：\n- 「这条写错了，改成……」→ correction: true，把正确内容写进 summary 与 content。写错的那条立刻不再被提起，文件留着备查。\n- 「改成……，旧的删掉」「把错误那条删掉」→ 同上，再加 purge: true：写错的那条被删除。\n- 「把这条删掉」「不要这条了」→ removal: true 加 purge: true，不用再写正确内容，也不要编一段。\n- 「先别删，留着」→ removal: true，不带 purge：这条不再被提起，文件保留。\n**目标是哪一条**：从 memory_surface（或同等检索结果）里找到人说的那一条，把它的相对路径原样填进 replaces；检索结果有多行「库:」时，把那一行的库填进 root。若别的检索结果给的是「库目录/相对路径」拼在一起的形式，取库目录之后的那一段当 replaces、库目录当 root。不要让人提供路径或参数名。\n**必须停手、向人说明的情况**：没检索到、有几条都可能、人只是含混地提到（「看看这条」「这条好像有点问题」）、或只是你自己觉得可能错了——都不调用本工具，先问清楚。引擎不判断对错，也不代写摘要；没有人的明确表态，不进入覆写或删除。\n**双保险**：correction 与 replaces 都不给，仍是只追加。只给其中一个会拒绝，并且不改库；removal 与 replaces 同理。replaces 只接受同一语料根内已有的相对 .md，越界一律拒绝。",
+    description: "把一条记忆写进共享记忆库；也用来处理人指出写错或要删掉的旧条目，以及人对知识条目的审核表态。摘要由写入方负责（谁灌的谁写）；原文两种形态二选一：content 落盘灌库，或 source_path 路径标记（原文留原处，库只落薄条目）。channel=来源前端标识（如 zcode/codex/qq-bridge），event=内容事件标签（decision/meeting/insight…自由打）。写入后其他前端即可检索到。\n**人怎么说，就怎么做**（人不需要知道任何参数名，由你来填）：\n- 「这条写错了，改成……」→ correction: true，把正确内容写进 summary 与 content。写错的那条立刻不再被提起，文件留着备查。\n- 「改成……，旧的删掉」「把错误那条删掉」→ 同上，再加 purge: true：写错的那条被删除。\n- 「把这条删掉」「不要这条了」→ removal: true 加 purge: true，不用再写正确内容，也不要编一段。\n- 「先别删，留着」→ removal: true，不带 purge：这条不再被提起，文件保留。\n- 知识条目的审核（人看到一条知识卡或草稿时）：「这条可以了」→ review: \"approve\"；「这条否掉」→ review: \"reject\"；「先别用」→ review: \"pending\"。三种都要同时给 replaces 指向那条。审核只改状态，不改正文、不写新条目；没审过的草稿（review_status: draft）平时不会被检索到，approve 之后才生效。\n- 回滚一条知识：人明确说「旧的作废，改用新写的这条」→ correction: true 写下新版本 + expire_replaced: true，旧的被取代并标为已作废，历史不删。\n**目标是哪一条**：从 memory_surface（或同等检索结果）里找到人说的那一条，把它的相对路径原样填进 replaces；检索结果有多行「库:」时，把那一行的库填进 root。若别的检索结果给的是「库目录/相对路径」拼在一起的形式，取库目录之后的那一段当 replaces、库目录当 root。不要让人提供路径或参数名。\n**写知识草稿时**（不是人要求改错，而是把 AI 候选整理成待审条目）：review_status: draft，entry_kind: knowledge，关系用 relation_type + relation_target（八类：exact／recode／temp_to_formal／pack_diff／variant_config／business_alt／wrong／obsolete，目标必须是同库里已有的条目）。草稿不放给人的检索，等审核。\n**必须停手、向人说明的情况**：没检索到、有几条都可能、人只是含混地提到（「看看这条」「这条好像有点问题」）、或只是你自己觉得可能错了——都不调用本工具，先问清楚。引擎不判断对错，也不代写摘要；没有人的明确表态，不进入覆写、删除或审核。\n**双保险**：correction 与 replaces 都不给，仍是只追加。只给其中一个会拒绝，并且不改库；removal、review 与 replaces 同理。replaces 只接受同一语料根内已有的相对 .md，越界一律拒绝。",
     inputSchema: {
       type: "object",
       properties: {
-        summary: { type: "string", description: "写新条目时必填：记忆摘要，写入方负责；超 40 字自动截标题、全文保留正文。只删掉或只撤出旧条目（removal）时不用给，也不要为了过校验编一段" },
-        channel: { type: "string", description: "写新条目时必填：来源前端标识（如 zcode / codex / qq-bridge）。removal 时不用给" },
+        summary: { type: "string", description: "写新条目时必填：记忆摘要，写入方负责；超 40 字自动截标题、全文保留正文。只删掉或只撤出旧条目（removal）或只审核（review）时不用给，也不要为了过校验编一段" },
+        channel: { type: "string", description: "写新条目时必填：来源前端标识（如 zcode / codex / qq-bridge）。removal、review 时不用给" },
         content: { type: "string", description: "模式 A：原文全文落盘灌库" },
         source_path: { type: "string", description: "模式 B：原文路径标记（原文留原处，库只落薄条目）" },
         event: { type: "string", description: "可选：事件标签（decision / meeting / insight / milestone…自由打）" },
         correction: { type: "boolean", description: "人明确说「写错了，改成……」时给 true，并把正确内容写进 summary 与 content。必须同时给 replaces 指向哪条。只给这一个会拒绝，不改库" },
         removal: { type: "boolean", description: "人明确说「把这条删掉」「不要这条了」或「先别删，留着」时给 true。必须同时给 replaces。不用写正确内容。只给这一个会拒绝，不改库" },
-        replaces: { type: "string", description: "要改错或删除的那一条旧条目：从检索结果里原样取它的相对路径（.md），不要自己拼。越界、绝对路径、跨根一律拒绝。只给这一个会拒绝，不改库" },
+        replaces: { type: "string", description: "要改错、删除或审核的那一条条目：从检索结果里原样取它的相对路径（.md），不要自己拼。越界、绝对路径、跨根一律拒绝。只给这一个会拒绝，不改库" },
         purge: { type: "boolean", description: "人明确说删掉、不要了时给 true：旧文件被删除。默认 false——只撤出检索面，文件保留备查。人没说删就不要给" },
+        review: { type: "string", enum: ["approve", "reject", "pending"], description: "人明确表过态才给：approve＝「这条可以了」，reject＝「这条否掉」，pending＝「先别用」。要同时给 replaces。审核只改状态，不改正文、不写新条目；已作废的条目不能再改回来，要靠写新条目取代" },
+        review_status: { type: "string", enum: ["draft", "pending", "approved", "rejected", "expired"], description: "写新条目时的初始审核状态。写知识草稿给 draft（草稿不进检索，等审核）；不写就是 approved，与现有条目一致" },
+        reviewed_by: { type: "string", description: "可选：谁审的（写进条目的审计痕，不记正文）。不写就记调用来源" },
+        entry_kind: { type: "string", enum: ["memory", "product", "knowledge"], description: "可选：条目性质。知识卡与关系条目用 knowledge；真值不能经这里写" },
+        relation_type: { type: "string", enum: ["exact", "recode", "temp_to_formal", "pack_diff", "variant_config", "business_alt", "wrong", "obsolete"], description: "可选：同物关系类型，写知识条目时用，必须与 relation_target 成对。wrong／obsolete 不参与检索" },
+        relation_target: { type: "string", description: "可选：关系指向的那条条目，同库内已有的相对 .md 路径。必须与 relation_type 成对" },
+        expire_replaced: { type: "boolean", description: "人明确说「旧的作废，用新写的取代」时给 true，与 correction 同用：旧条目被取代并标为已作废。人没说要作废就不要给" },
         root: { type: "array", items: { type: "string" }, description: "可选：覆盖默认语料根目录（单值数组）" },
       },
     },
@@ -340,6 +347,13 @@ export async function callTool(name, args, hooks = {}) {
       removal: args.removal,
       replaces: args.replaces,
       purge: args.purge,
+      review: args.review,
+      review_status: args.review_status,
+      reviewed_by: args.reviewed_by,
+      entry_kind: args.entry_kind,
+      relation_type: args.relation_type,
+      relation_target: args.relation_target,
+      expire_replaced: args.expire_replaced,
     });
     if (r.error) return { isError: true, text: r.error };
     try { await refreshVectorIfPresent(root); } catch { /* 写入已经完成；向量补差失败不影响这条笔记的词面检索 */ }
@@ -350,12 +364,23 @@ export async function callTool(name, args, hooks = {}) {
           : `✓ 这条记忆不再被提起（${r.removal.target}）——文件还留着备查。人要是想彻底删除，再说一声「删掉」。`,
       };
     }
+    if (r.mode === "review") {
+      const label = { approved: "已生效", rejected: "已否掉", pending: "先放着不生效", expired: "已作废" };
+      const from = r.review.from === r.review.to ? "" : `（原来是${label[r.review.from] || r.review.from}）`;
+      return {
+        text: `✓ 这条现在是${label[r.review.to] || r.review.to}${from}：${r.review.target}\n` +
+          (r.review.to === "approved"
+            ? "审核痕记在条目里（谁、何时），不记正文。这条从下一条检索起就能被提起。"
+            : "审核痕记在条目里（谁、何时），不记正文。这条不会被检索提起。"),
+      };
+    }
     let text = `✓ 已入库（${r.mode === "inline" ? "落盘灌库" : "路径标记"}）：${path.relative(root, r.file)}\n其他前端连此 MCP 即可检索到这条记忆。`;
     if (r.correction) {
       text += r.correction.action === "purged"
         ? `\n✓ 已改好：写错的那条已删除（${r.correction.replaced}）。`
         : `\n✓ 已改好：写错的那条不再被提起（${r.correction.replaced}）——文件还留着备查。`;
     }
+    if (r.draft) text += `\n✓ 这条是草稿（review_status: ${r.draft}）：审核通过前不会被检索提起。`;
     for (const w of r.warnings) text += `\n⚠️ ${w}`;
     return { text };
   }

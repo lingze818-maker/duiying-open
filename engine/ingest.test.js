@@ -518,3 +518,129 @@ test("关系: 计入同物命中的只有完全同物、新旧编码、临时代
   assert.equal(isSameItemRelation("same"), false, "清单外的类型不算");
   assert.equal(isSameItemRelation(undefined), false);
 });
+
+// ---- 知识条目的审核状态与回滚（规格 2.2 / 2.4）----
+
+test("审核: 草稿写入带 review_status，非法状态值拒绝且不写库", () => {
+  const root = tmpRoot();
+  const r = ingest({
+    root, channel: "zcode", summary: "甲牌 型号B 知识卡", content: "候选知识。",
+    entry_kind: "knowledge", review_status: "draft",
+  });
+  assert.ok(r.file, r.error);
+  assert.equal(r.draft, "draft");
+  const md = fs.readFileSync(r.file, "utf8");
+  assert.match(md, /^review_status: draft$/m);
+  assert.match(md, /^entry_kind: knowledge$/m);
+
+  // 不写 review_status 的新条目与现有行为一致：frontmatter 里没有这个键。
+  const plain = ingest({ root, channel: "zcode", summary: "普通记忆", content: "普通内容。" });
+  assert.doesNotMatch(fs.readFileSync(plain.file, "utf8"), /review_status/);
+  assert.equal(plain.draft, undefined);
+
+  const before = fs.readdirSync(path.dirname(r.file)).sort();
+  for (const bad of ["draf", "已批准", "publish", "true"]) {
+    const x = ingest({ root, channel: "zcode", summary: "坏状态", content: "说明。", review_status: bad });
+    assert.ok(x.error, bad);
+    assert.match(x.error, /review_status 只能是/);
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(r.file)).sort(), before, "拒绝时不应写入任何东西");
+});
+
+test("审核: 草稿不上检索面，approve 之后才被提起；reject 与 pending 同样不提起", () => {
+  const root = tmpRoot();
+  const draft = ingest({
+    root, channel: "zcode", summary: "甲牌 型号C 知识卡", content: "阿尔法 贝塔 同物关系：甲牌 型号C 与 甲牌 型号C-新 同物。",
+    entry_kind: "knowledge", review_status: "draft",
+  });
+  const rel = relOf(root, draft.file);
+  const hits = () => search({ roots: [root], keywords: ["阿尔法"], limit: 10, rerank: false }).results.map(x => x.path);
+  assert.equal(hits().includes(rel), false, "草稿不该被检索到");
+
+  const up = ingest({ root, review: "approve", replaces: rel, reviewed_by: "采购甲" });
+  assert.ok(up.review, up.error);
+  assert.equal(up.review.from, "draft");
+  assert.equal(up.review.to, "approved");
+  assert.ok(hits().includes(rel), "approve 之后应被提起");
+
+  const down = ingest({ root, review: "reject", replaces: rel, reviewed_by: "采购甲" });
+  assert.equal(down.review.to, "rejected");
+  assert.equal(hits().includes(rel), false, "否掉之后不该再被提起");
+
+  const hold = ingest({ root, review: "pending", replaces: rel, reviewed_by: "采购甲" });
+  assert.equal(hold.review.to, "pending");
+  assert.equal(hits().includes(rel), false, "先别用期间不该被提起");
+});
+
+test("审核: 状态迁移有规矩——已作废的不能改回来，重复审核幂等；与改错删除互斥", () => {
+  const root = tmpRoot();
+  const k = ingest({ root, channel: "zcode", summary: "甲牌 型号D 知识卡", content: "候选知识。", entry_kind: "knowledge", review_status: "draft" });
+  const rel = relOf(root, k.file);
+
+  assert.equal(ingest({ root, review: "approve", replaces: rel }).review.to, "approved");
+  // 幂等：同一动作再来一次不算错，审核痕更新。
+  const again = ingest({ root, review: "approve", replaces: rel, reviewed_by: "采购乙" });
+  assert.equal(again.review.from, "approved");
+  assert.equal(again.review.to, "approved");
+  assert.match(fs.readFileSync(k.file, "utf8"), /^reviewed_by: 采购乙$/m);
+
+  assert.equal(ingest({ root, review: "reject", replaces: rel }).review.to, "rejected");
+  // 被否掉的可以重审（人改主意）。
+  assert.equal(ingest({ root, review: "approve", replaces: rel }).review.to, "approved");
+
+  // 作废是终态：只能靠写新条目取代。
+  const expired = ingest({ root, channel: "zcode", summary: "甲牌 型号D 知识卡 旧版", content: "旧内容。", correction: true, replaces: rel, expire_replaced: true });
+  assert.ok(expired.file, expired.error);
+  assert.match(fs.readFileSync(k.file, "utf8"), /^review_status: expired$/m);
+  const revive = ingest({ root, review: "approve", replaces: rel });
+  assert.ok(revive.error);
+  assert.match(revive.error, /已作废的条目要靠写一条新的取代它/);
+  assert.match(fs.readFileSync(k.file, "utf8"), /^review_status: expired$/m, "拒绝时不改状态");
+
+  // 审核与改错/删除互斥。
+  for (const extra of [{ correction: true }, { removal: true }]) {
+    const x = ingest({ root, review: "approve", replaces: rel, ...extra });
+    assert.ok(x.error, JSON.stringify(extra));
+    assert.match(x.error, /意图矛盾/);
+  }
+  // 审核动作只认三种。
+  const badAction = ingest({ root, review: "publish", replaces: rel });
+  assert.match(badAction.error, /审核动作只能是 approve/);
+});
+
+test("审核: 审核痕只有谁与何时，不含正文；回滚保留旧版全文与继任指向", () => {
+  const root = tmpRoot();
+  const v1 = ingest({
+    root, channel: "zcode", summary: "甲牌 型号E 知识卡", content: "版本一：甲牌 型号E 与其他型号同物。",
+    entry_kind: "knowledge", review_status: "draft",
+  });
+  const rel = relOf(root, v1.file);
+  ingest({ root, review: "approve", replaces: rel, reviewed_by: "采购丙", ingested_at: "2026-12-07T10:00:00.000Z" });
+
+  const afterReview = fs.readFileSync(v1.file, "utf8");
+  assert.match(afterReview, /^reviewed_at: 2026-12-07 10:00:00$/m);
+  assert.match(afterReview, /^reviewed_by: 采购丙$/m);
+  // 审核不写正文：正文一字未动，也没有把正文塞进任何审核键。
+  assert.ok(afterReview.includes("版本一：甲牌 型号E 与其他型号同物。"), "正文应原样保留");
+  const fmBlock = afterReview.slice(0, afterReview.indexOf("\n---", 4));
+  assert.equal(/版本一/.test(fmBlock), false, "审核痕里不应出现正文");
+
+  // 回滚：写新版本取代旧版，旧的标为已作废，全文与继任指向都在。
+  const v2 = ingest({
+    root, channel: "zcode", summary: "甲牌 型号E 知识卡 第二版", content: "版本二：甲牌 型号E 与 型号E2 同物。",
+    entry_kind: "knowledge", review_status: "approved",
+    correction: true, replaces: rel, expire_replaced: true, reviewed_by: "采购丙",
+  });
+  assert.ok(v2.file, v2.error);
+  const oldAfter = fs.readFileSync(v1.file, "utf8");
+  assert.match(oldAfter, /^review_status: expired$/m);
+  assert.match(oldAfter, /^suppress: true$/m);
+  assert.match(oldAfter, new RegExp(`^superseded_by: ${relOf(root, v2.file).replace(/[.]/g, "\\.")}$`, "m"));
+  assert.ok(oldAfter.includes("版本一：甲牌 型号E 与其他型号同物。"), "旧版全文保留，历史不删");
+  assert.ok(fs.readFileSync(v2.file, "utf8").includes("版本二"), "新版内容在");
+
+  // 检索面：旧版不出现（suppress），新版出现。
+  const found = search({ roots: [root], keywords: ["型号E"], limit: 10, rerank: false }).results.map(x => x.path);
+  assert.equal(found.includes(rel), false, "旧版不该再被提起");
+  assert.ok(found.includes(relOf(root, v2.file)), "新版应被提起");
+});
