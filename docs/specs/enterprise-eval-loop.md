@@ -46,6 +46,23 @@
 
 ### 2.3 评测：扩展 `scripts/acceptance-dry-run.mjs`（不新建服务）
 
+真值条目（真值根里的一夹 `.md`）frontmatter 至少写：
+
+```markdown
+---
+entry_kind: truth
+case_id: 用例编号
+truth_code: 真值主码
+strict_eligible: true          # 缺省 true；false 时从严格口径分母剔除
+exclusion_reason: truth_conflict   # 可选：truth_conflict / duplicate_case
+same_item: 码A, 码B            # 可选：已生效同物（计入同物口径）
+pack_diff: 码C                 # 可选：包装差异，调用方确认单位可等价换算后才写
+business_alt: 码D              # 可选：业务可替代，单列不计入同物
+---
+```
+
+跑批文件：`{ "runs": [ { "case_id", "candidates": ["码1", "码2", …], "state"? } ] }`；`state` 缺省按候选是否为空推断。
+
 现有签名 `runAcceptance({ root, questions, limit })` 保留，新增可选入参与返回字段：
 
 ```js
@@ -141,3 +158,6 @@ metrics: {
 - 三期（步骤 6–7）：知识候选与周报。
 - 四期（步骤 8–9）：召回诊断 + 企业页/MCP 暴露审核。
 - 五期（步骤 10–12）：真实数据验证与联调（等数据与日志）。
+- 交付期（步骤 13–14）：知识栏目与审核快照、按交付基准演练。
+
+**交付基准（四条，缺一不算交付）**：①同一条真实任务的工作流 ID 串起输入→召回→决策，并填上生产版本；②独立导入用例库，产出带版本、分子、分母与逐例差异的回归表；③采购能裁定一条品牌冲突和一条同物异码，产品能追溯到需修订的知识卡；④Wiki 管理人能说明通用栏目维护流程与类目特殊栏目的数据来源和审核责任。
