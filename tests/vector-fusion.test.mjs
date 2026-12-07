@@ -46,10 +46,14 @@ test("融合: 词面与语义同时命中 → match=both，融合分高于单一
   writeFileSync(join(dir, "部署.md"), "# 部署\n\n部署方案需要记住。服务部署用 Docker。\n");
   writeFileSync(join(dir, "日常.md"), "# 日常\n\n今天天气不错。\n");
   const store = mockStore({ tag: [{ id: "部署.md", score: 0.9 }] });
+  // 两次检索要钉同一个时间基准。条目没写 date，发生时刻取文件 mtime，带亚毫秒；
+  // 不钉的话各取各的 Date.now()（整数毫秒），先跑的那次可能落进 mtime 所在的同一毫秒，
+  // 被 timeBoost 当成未来文件给 1.0 而不是 1.25，融合分就低于后跑的纯词面分。
+  const nowMs = Date.now() + 1000;
   const fused = search({
-    roots: [dir], keywords: ["部署"], vector: { store, queryVec: { tag: "tag" } },
+    roots: [dir], keywords: ["部署"], vector: { store, queryVec: { tag: "tag" } }, nowMs,
   });
-  const plain = search({ roots: [dir], keywords: ["部署"] });
+  const plain = search({ roots: [dir], keywords: ["部署"], nowMs });
   const fHit = fused.results.find(x => x.path === "部署.md");
   const pHit = plain.results.find(x => x.path === "部署.md");
   assert.ok(fHit, "融合结果里应有部署.md");
