@@ -341,3 +341,30 @@ test("报错说人话：先说库怎么样，参数名只作细节；缺一不�
   assert.equal(fs.readFileSync(oldFile, "utf8"), before, "旧条目没动");
   assert.deepEqual(fs.readdirSync(path.dirname(oldFile)), [path.basename(oldFile)], "没新写任何东西");
 });
+
+test("说明与代码一致：给人看的说明不出现内部参数名，接入方文档写了只删这条路", () => {
+  const read = rel => fs.readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
+  const inner = /`?(correction|removal|replaces|purge)`?\s*[:：]?\s*true/;
+  // 使用说明：普通人读的，只讲怎么说、会发生什么
+  const usage = read("docs/使用说明.md");
+  for (const said of [/这条写错了，改成/, /旧的删掉/, /把这条删掉/, /先别删，留着/]) assert.match(usage, said);
+  assert.doesNotMatch(usage, inner, "使用说明不该让人记参数名");
+  assert.match(usage, /不会猜着/);
+  // 边界说明：承诺要写准——只有人明确要求的那一次才动笔记
+  const bounds = read("docs/边界说明.md");
+  assert.match(bounds, /把这条删掉/);
+  assert.doesNotMatch(bounds, inner, "边界说明不该让人记参数名");
+  assert.match(bounds, /模型自己觉得某条可能错了也不算/);
+  // 接入契约、操作手册：参数留给接入方，但不能再把 purge 写成口令
+  for (const rel of ["docs/接入契约.md", "docs/操作手册.md"]) {
+    const doc = read(rel);
+    assert.match(doc, /removal/, `${rel} 要写只删这条路`);
+    assert.doesNotMatch(doc, /必须[^。\n]*`purge: true`[^。\n]*(才能|才可)[^。\n]*删/, `${rel}：purge 不是口令`);
+  }
+  const contract = read("docs/接入契约.md");
+  assert.doesNotMatch(contract, /\| `summary`（必填）|\| `channel`（必填）/, "接入契约：只删时不带摘要和来源");
+  assert.match(contract, /先别删，留着/);
+  // 变更记在未发布节
+  const log = read("CHANGELOG.md");
+  assert.match(log.slice(0, log.indexOf("## [0.5.0-enterprise-preview]")), /只删|removal/);
+});

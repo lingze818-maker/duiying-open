@@ -45,7 +45,7 @@ function slugify(s, max = 24) {
   return safeSegment(s, max).toLowerCase() || "memo";
 }
 
-/** 勘误时从旧条目 frontmatter 里撤掉或改写的键。 */
+/** 改错或只撤时，从旧条目 frontmatter 里撤掉或改写的键。 */
 const CORRECTION_KEYS = new Set(["suppress", "suppress_when", "superseded_by", "corrected_at"]);
 
 /**
@@ -164,7 +164,7 @@ function removeEntry(root, replaces, { purge, ingested_at }) {
  * @param {string} [p.ingested_at] 注入时间（ISO；缺省 now。测试确定性用）
  * @param {boolean|object} [p.correction] 与 replaces 同时给出才勘误。true，或一个非数组对象。
  * @param {boolean} [p.removal]  与 replaces 同时给出才只删或只撤那条旧条目：不用给 channel、summary 和正确内容。
- * @param {string} [p.replaces]  同根相对 .md。只给 correction 或只给 replaces 会拒绝且不改库。
+ * @param {string} [p.replaces]  同根相对 .md。只给意图（correction / removal）或只给 replaces 会拒绝且不改库。
  * @param {boolean} [p.purge]    true 才删除旧文件；默认把旧条目放进沉默。
  * @returns {{ file: string, mode: "inline"|"reference", warnings: string[], correction?: object }}
  *          只删/只撤时返回 { file: null, mode: "removal", warnings, removal: { target, action } }
