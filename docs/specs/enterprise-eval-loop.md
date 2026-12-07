@@ -46,36 +46,95 @@
 
 ### 2.3 评测：扩展 `scripts/acceptance-dry-run.mjs`（不新建服务）
 
+真值条目（真值根里的一夹 `.md`）的 frontmatter 写在单行 `key: value` 里。一份合格用例与一份剔除用例：
+
+```markdown
+---
+entry_kind: truth
+case_id: 用例编号
+truth_code: 真值主码
+same_item: 码A, 码B
+pack_diff: 码C
+business_alt: 码D
+input: 这条用例问的是什么，一句话
+---
+```
+
+```markdown
+---
+entry_kind: truth
+case_id: 另一个用例编号
+truth_code: 真值主码
+strict_eligible: false
+exclusion_reason: truth_conflict
+---
+```
+
+| 键 | 必填 | 取值 | 用途 |
+|---|---|---|---|
+| `entry_kind` | 是 | 固定 `truth` | 真值根里出现别的性质直接报错 |
+| `case_id` | 是 | 用例编号，根内唯一 | 与跑批的 `case_id` 对上 |
+| `truth_code` | 是 | 一个码 | 真值主码；写多个报错，其余同物码写到 `same_item` |
+| `strict_eligible` | 否 | `true`（缺省）／`false` | `false` 时从严格口径分母剔除 |
+| `exclusion_reason` | 否 | `truth_conflict`／`duplicate_case` | 只在 `strict_eligible: false` 时写。别的原因不写这个键，这条记到「其它剔除」 |
+| `same_item` | 否 | 逗号分隔的码 | 已生效同物，计入同物口径 |
+| `pack_diff` | 否 | 逗号分隔的码 | 包装差异，调用方确认单位可等价换算后才写，计入同物口径 |
+| `business_alt` | 否 | 逗号分隔的码 | 业务可替代，单列统计，不计入同物 |
+| `input` | 否 | 一句话 | 输入摘要，进逐例差异表 |
+
+写法约定：
+
+- 现有 `parseFrontmatter` **不剥行内注释**，值后面不能再跟 `# 说明`，否则说明会被当成值的一部分。受控字段取值不对、码里夹空白，都直接报错，不猜着读。
+- 码列表有三种等价写法：逗号分隔、`[码A, 码B]`、多行 `- 码`。
+- 码的比较区分大小写。只有大小写对得上的不算命中，差异原因记「编码大小写不一致」。
+
+跑批文件：`{ "runs": [ { "case_id", "candidates": ["码1", "码2", …], "state"? } ] }`；`state` 缺省按候选是否为空推断，所以降级与系统失败要调用方显式声明。
+
 现有签名 `runAcceptance({ root, questions, limit })` 保留，新增可选入参与返回字段：
 
 ```js
 runAcceptance({
-  root,                 // 运行根（必需）
+  root,                 // 题单模式必需：运行根
   questions,            // 现有题单，保持兼容
-  truthRoot,            // 可选：真值根；给了才做双口径评测
-  version,              // 必需（做双口径时）：{ workflow, knowledge, product, run_at }
+  truthRoot,            // 评测模式必需：真值根
+  runs,                 // 评测模式必需：跑批结果，{ runs: [...] } 或直接给数组
+  version,              // 评测模式必需：{ workflow, knowledge, product, run_at }
   limit = 10,
 })
 ```
 
-返回在原字段（`ok/total/passed/failed/items`）之外追加：
+给了 `truthRoot` 或 `runs` 就走评测模式，这时不看 `root` 与 `questions`；评测对象是跑批里的冻结输出，脚本不自己去跑检索。
+
+评测模式的返回（与题单模式的 `ok/total/passed/failed/items` 是两套字段）：
 
 ```js
-metrics: {
-  code:      { top1: {hit,total}, top5: {hit,total} },
-  same_item: { top1: {hit,total}, top5: {hit,total} },
-  coverage:  { with_candidates, total },
-  states:    { success_with_candidates, success_no_reliable, degraded, system_failed },
-  exclusions:{ truth_conflict, not_strict_eligible, duplicate_case },
+{
+  mode: "evaluation",
+  ok,                   // 没有系统失败才为真
+  version, total,
+  metrics: {
+    code:         { top1: {hit,total}, top5: {hit,total} },
+    same_item:    { top1: {hit,total}, top5: {hit,total} },
+    business_alt: { top1: {hit,total}, top5: {hit,total} },   // 单列，不计入同物；分母与另两口径相同
+    coverage:     { with_candidates, total },
+    states:       { success_with_candidates, success_no_reliable, degraded, system_failed },
+    exclusions:   { truth_conflict, not_strict_eligible, duplicate_case },   // 三项互斥，之和恒等于剔除总数
+  },
+  orphan_runs,          // 跑批里有、真值里没有的 case_id，不参与计算
+  rows,                 // 每例一行，字段见 evaluate 的返回
 }
 ```
 
+`rows` 每行的 `diff_reason`：编码命中的行是 `null`；没中的行是 `同物命中、编码不同`／`业务可替代命中（不计入同物）`／`进池排丢`／`未进池`／`编码大小写不一致`／`降级返回`／`无可靠推荐`／`系统失败`；被剔除的行写剔除原因。
+
 判定规则：
-- **编码口径**：真值主码出现在 Top1／Top5 即命中。
-- **同物口径**：Top5 中任一条与真值主码存在已生效同物关系（`exact`／`recode`／`temp_to_formal`；`pack_diff` 仅在包装单位可等价换算时计入）即命中。业务可替代单列统计，不计入同物。
+- **编码口径**：真值主码出现在 Top1／Top5 即命中。排名在完整候选里算，表里只展示前五个。
+- **同物口径**：Top5 中任一条与真值主码存在已生效同物关系（`exact`／`recode`／`temp_to_formal`；`pack_diff` 仅在包装单位可等价换算时计入）即命中。评测时这些关系取自真值条目的 `same_item` 与 `pack_diff`。业务可替代单列统计，不计入同物。
 - **覆盖率**：`states.success_with_candidates / total`；`system_failed` 与 `degraded` 单列，不并入拒答。
-- **分母**：`not_strict_eligible`（真值冲突、重复用例）从严格口径分母中剔除并显式记录条数。
+- **状态与命中**：降级返回的候选照常算命中，降级记在状态列；系统失败时不信候选，带了候选也不算命中。
+- **分母**：`strict_eligible: false` 的用例（真值冲突、重复用例、其它）从严格口径分母中剔除并按原因计数。
 - **无版本拒绝出数**：缺 `version` 时做双口径评测直接报错。
+- **逐例差异表**：每例一行，含用例 id、输入摘要、状态、Top5 编码、真值、编码命中、同物命中、业务替代、差异原因；行数等于用例数。
 
 ### 2.4 知识闭环
 
@@ -115,6 +174,13 @@ metrics: {
 | A15 | 检索结果带 `source_rank` 时分数与顺序不变 | `search: provenance does not change ranking` |
 | A16 | 三类归因在夹具上判定正确；证据不足标注 | `diagnose: three classes on fixture` |
 | A17 | 企业页与 MCP 的审核动作效果一致 | `enterprise: review action matches mcp` |
+| A18 | 真值字段写法不对（行内注释、清单外原因、自相矛盾、多个主码）直接报错，不猜着读；合法写法变体照常接受 | `评测: 真值字段受控——行内注释、清单外原因、自相矛盾都报错，不猜着读` |
+| A19 | 剔除三项互斥，之和等于剔除总数；被剔除的用例不进严格口径分子 | `评测: 剔除三项互斥，加起来恒等于剔除总数` |
+| A20 | 业务可替代单列统计，不计入同物，也不算编码命中 | `评测: 业务可替代单列统计，不计入同物；命中时不记成未进池` |
+| A21 | 进池排丢与未进池分得开；只有大小写不同不算命中但点明；降级但命中算命中 | `评测: 同物码排到前五之外记进池排丢；只有大小写不同不算命中但点明` |
+| A22 | 逐例表带输入摘要，行数等于用例数，表格不被输入撑破 | `评测: 逐例表带输入摘要；输入里的竖线不会撑破表格` |
+
+A6–A10 与 A18–A22 的用例在 `tests/acceptance-dry-run.test.mjs`，名字以「评测: 」开头。
 
 ## 四、回归护栏（本阶段不许退化的现有行为）
 
@@ -141,3 +207,6 @@ metrics: {
 - 三期（步骤 6–7）：知识候选与周报。
 - 四期（步骤 8–9）：召回诊断 + 企业页/MCP 暴露审核。
 - 五期（步骤 10–12）：真实数据验证与联调（等数据与日志）。
+- 交付期（步骤 13–14）：知识栏目与审核快照、按交付基准演练。
+
+**交付基准（四条，缺一不算交付）**：①同一条真实任务的工作流 ID 串起输入→召回→决策，并填上生产版本；②独立导入用例库，产出带版本、分子、分母与逐例差异的回归表；③采购能裁定一条品牌冲突和一条同物异码，产品能追溯到需修订的知识卡；④Wiki 管理人能说明通用栏目维护流程与类目特殊栏目的数据来源和审核责任。
