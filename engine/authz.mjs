@@ -23,6 +23,16 @@
  */
 export const WILDCARD = "*";
 
+/** 真值库：`libs.<name>.truth === true`。只由评测身份读取，不进任何运行侧可读集。 */
+export function isTruthLib(libName, config) {
+  return config?.libs?.[libName]?.truth === true;
+}
+
+/** 评测身份：`users.<id>.evaluator === true`。只有它能解析真值库。 */
+export function isEvaluator(userId, config) {
+  return config?.users?.[userId]?.evaluator === true;
+}
+
 /** 用户的主集合：用户 id 本身 + 所属组。许可列表按集合命中判定。 */
 export function userPrincipals(userId, config) {
   const groups = config.users?.[userId]?.groups ?? [];
@@ -60,13 +70,46 @@ function mentionedInExplicit(explicitLibs, libName, principals, libCfg) {
 export function resolveUserLibs(userId, config) {
   const principals = userPrincipals(userId, config);
   const explicit = config.users?.[userId]?.libs ?? [];
+  const evaluator = isEvaluator(userId, config);
   const out = [];
   for (const [name, cfg] of Object.entries(config.libs ?? {})) {
+    // 真值库只给评测身份；哪怕 readers 写了 "*" 也不放给运行时。
+    if (isTruthLib(name, config) && !evaluator) continue;
     if (!mentionedInExplicit(explicit, name, principals, cfg)) continue;
     if (!explicit.includes(WILDCARD) && !allowedBy(principals, cfg.readers)) continue;
     out.push(name);
   }
   return out.sort();
+}
+
+/** 身份 → 真值库根的绝对路径列表。非评测身份一律空数组。 */
+export function resolveTruthRoots(userId, config, libPaths) {
+  if (!isEvaluator(userId, config)) return [];
+  return Object.keys(config.libs ?? {})
+    .filter(name => isTruthLib(name, config))
+    .map(name => libPaths?.[name])
+    .filter(p => typeof p === "string" && p);
+}
+
+/**
+ * 运行侧根列表的误配闸门：任何根等于某个真值库路径时直接抛错，不静默过滤。
+ * 调用方（检索服务、评测跑批）在把根交给 search() 之前过这一道。
+ */
+export function assertRuntimeRoots(roots, config, libPaths) {
+  const truthPaths = new Set(
+    Object.keys(config?.libs ?? {})
+      .filter(name => isTruthLib(name, config))
+      .map(name => libPaths?.[name])
+      .filter(Boolean)
+      .map(p => String(p).replace(/\\/g, "/")),
+  );
+  if (!truthPaths.size) return;
+  for (const root of roots ?? []) {
+    const norm = String(root).replace(/\\/g, "/");
+    if (truthPaths.has(norm)) {
+      throw new Error(`真值根不能作为运行根：${norm}（检查 libs 配置里的 truth 标记）`);
+    }
+  }
 }
 
 /** 身份 → 可读根的绝对路径列表（供 search({ roots }) 直接消费）。未映射/不存在的库静默跳过。 */

@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { tokenize, expandSynonyms, isTimeOnlyQuery, isNoIndex } from "./lib.mjs";
 import {
-  INDEX_DIR_NAME, INDEX_FILE_NAME, SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile,
+  INDEX_DIR_NAME, INDEX_FILE_NAME, SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, isTruthEntry,
 } from "./scan.mjs";
 
 const require = createRequire(import.meta.url);
@@ -235,6 +235,7 @@ function updateShard(root, { create = false, exclude, force = false } = {}) {
     for (const abs of files) {
       const mem = readMemoryFile(rootFwd, abs);
       if (!mem || isNoIndex(mem.fm)) continue; // no_index（人确认写错、或要求只撤下的旧条目）不进索引
+      if (isTruthEntry(mem.fm)) throw new Error(`索引构建扫到真值条目：${rootFwd}/${mem.rel}`);
       const st = fs.statSync(abs);
       data.docs[mem.rel] = packDoc(mem, sha256(abs), st.size, Math.round(st.mtimeMs));
       mini.add(miniDocument(mem));
@@ -270,6 +271,7 @@ function updateShard(root, { create = false, exclude, force = false } = {}) {
     const mem = readMemoryFile(rootFwd, abs);
     if (!mem) continue;
     if (isNoIndex(mem.fm)) continue; // 不进 seen → 下面的清理循环把它从倒排和数据里撤掉
+    if (isTruthEntry(mem.fm)) throw new Error(`索引更新扫到真值条目：${rootFwd}/${mem.rel}`);
     seen.add(rel);
     data.docs[rel] = packDoc(mem, hash, size, mtimeMs);
     if (prev) {

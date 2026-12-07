@@ -10,7 +10,7 @@ import {
   classifyIntent, anchorKeywords, lexicalScore, isDuplicateQuery, markSurfaced, GATE_TTL_MS,
   isTimeOnlyQuery, supersessionApplies,
 } from "./lib.mjs";
-import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot } from "./scan.mjs";
+import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot, isTruthEntry } from "./scan.mjs";
 import { recallCandidates } from "./candidate-recall.mjs";
 
 const NEAR_DUP = 0.75;
@@ -23,14 +23,18 @@ export function displayPath(result) {
   return joinRoot(result?.root, result?.path ?? "");
 }
 
-/** 语料扫描（search 与 runDoctor 共用）。 */
+/** 语料扫描（search 与 runDoctor 共用）。运行侧扫到真值条目即报错——那是配置误配，不静默跳过。 */
 function collectDocs(roots, skip) {
   const docs = [];
   for (const root of roots) {
     const rootFwd = resolvedRoot(root);
     for (const file of walkMarkdown(root, skip)) {
       const doc = readMemoryFile(rootFwd, file);
-      if (doc) docs.push(doc);
+      if (!doc) continue;
+      if (isTruthEntry(doc.fm)) {
+        throw new Error(`运行侧扫到真值条目：${rootFwd}/${doc.rel}（真值只能放在标了 truth 的库里，见 docs/specs/enterprise-eval-loop.md）`);
+      }
+      docs.push(doc);
     }
   }
   return docs;

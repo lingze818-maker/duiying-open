@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveUserLibs, resolveUserRoots, canWrite } from "../engine/authz.mjs";
+import { resolveUserLibs, resolveUserRoots, canWrite, resolveTruthRoots, assertRuntimeRoots, isTruthLib, isEvaluator } from "../engine/authz.mjs";
 import { AuditLog } from "../engine/audit.mjs";
 import { importTo } from "../engine/importer.mjs";
+import { search } from "../engine/core.mjs";
 
 const CONFIG = {
   libs: {
@@ -120,4 +121,51 @@ test("导入器×权限: 不传 authz 时行为不变（向后兼容）", async 
   writeFileSync(join(src, "普通.md"), "内容。\n");
   const r = await importTo(root, src);
   assert.equal(r.imported, 1);
+});
+
+// ---- 真值根隔离（评测真值不进运行侧）----
+
+const TRUTH_CONFIG = {
+  libs: {
+    common: { readers: ["*"], writers: ["admin"] },
+    gold: { readers: ["*"], writers: [], truth: true },
+  },
+  users: {
+    admin: { groups: ["admin"], libs: ["*"] },
+    qa: { libs: ["common", "gold"], evaluator: true },
+    li: { libs: ["common"] },
+  },
+};
+
+test("真值库: 非评测身份解析不到——readers 写了 * 也不放", () => {
+  assert.equal(isTruthLib("gold", TRUTH_CONFIG), true);
+  assert.equal(isEvaluator("qa", TRUTH_CONFIG), true);
+  assert.equal(isEvaluator("admin", TRUTH_CONFIG), false);
+  assert.deepEqual(resolveUserLibs("admin", TRUTH_CONFIG), ["common"]);
+  assert.deepEqual(resolveUserLibs("li", TRUTH_CONFIG), ["common"]);
+  assert.deepEqual(resolveUserLibs("qa", TRUTH_CONFIG), ["common", "gold"], "评测身份可见真值库");
+});
+
+test("真值根: 只有评测身份拿得到路径；运行身份一律空", () => {
+  const paths = { common: "D:/mem/common", gold: "D:/mem/gold" };
+  assert.deepEqual(resolveTruthRoots("admin", TRUTH_CONFIG, paths), []);
+  assert.deepEqual(resolveTruthRoots("qa", TRUTH_CONFIG, paths), ["D:/mem/gold"]);
+  assert.deepEqual(resolveUserRoots("qa", TRUTH_CONFIG, paths), ["D:/mem/common", "D:/mem/gold"]);
+  assert.deepEqual(resolveUserRoots("admin", TRUTH_CONFIG, paths), ["D:/mem/common"]);
+});
+
+test("真值根: 误配进运行根列表时直接抛错，不静默过滤", () => {
+  const paths = { common: "D:/mem/common", gold: "D:/mem/gold" };
+  assert.doesNotThrow(() => assertRuntimeRoots(["D:/mem/common"], TRUTH_CONFIG, paths));
+  assert.throws(() => assertRuntimeRoots(["D:/mem/common", "D:/mem/gold"], TRUTH_CONFIG, paths), /真值根不能作为运行根/);
+  assert.throws(() => assertRuntimeRoots(["D:\\mem\\gold"], TRUTH_CONFIG, paths), /真值根不能作为运行根/);
+  assert.doesNotThrow(() => assertRuntimeRoots(["D:/mem/gold"], CONFIG, paths), "没有 truth 标记的配置不拦");
+});
+
+test("真值条目: 运行侧扫到 entry_kind: truth 即报错（检索与体检都拦）", () => {
+  const root = scratch();
+  writeFileSync(join(root, "普通.md"), "# 普通\n\n可以检索的内容。\n");
+  writeFileSync(join(root, "真值.md"), "---\nentry_kind: truth\n---\n\n# 真值\n\n真值内容。\n");
+  assert.throws(() => search({ roots: [root], keywords: ["内容"] }), /真值条目/);
+  assert.throws(() => search({ roots: [root], keywords: ["内容"], index: false }), /真值条目/);
 });

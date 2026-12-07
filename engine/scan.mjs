@@ -20,6 +20,11 @@ export function resolvedRoot(root) {
   return path.resolve(root).split(path.sep).join("/");
 }
 
+/** 真值条目：`entry_kind: truth`。只该出现在真值根里；出现在运行根里就是误配。 */
+export function isTruthEntry(fm) {
+  return String(fm?.get?.("entry_kind") ?? "").trim().toLowerCase() === "truth";
+}
+
 export function* walkMarkdown(dir, skip) {
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
