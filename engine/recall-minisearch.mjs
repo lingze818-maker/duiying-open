@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { tokenize, expandSynonyms, isTimeOnlyQuery } from "./lib.mjs";
+import { tokenize, expandSynonyms, isTimeOnlyQuery, isNoIndex } from "./lib.mjs";
 import {
   INDEX_DIR_NAME, INDEX_FILE_NAME, SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile,
 } from "./scan.mjs";
@@ -234,7 +234,7 @@ function updateShard(root, { create = false, exclude, force = false } = {}) {
     let added = 0;
     for (const abs of files) {
       const mem = readMemoryFile(rootFwd, abs);
-      if (!mem) continue;
+      if (!mem || isNoIndex(mem.fm)) continue; // no_index（勘误撤下的旧条目）不进索引
       const st = fs.statSync(abs);
       data.docs[mem.rel] = packDoc(mem, sha256(abs), st.size, Math.round(st.mtimeMs));
       mini.add(miniDocument(mem));
@@ -250,12 +250,12 @@ function updateShard(root, { create = false, exclude, force = false } = {}) {
   let added = 0, updated = 0, removed = 0, unchanged = 0, retouched = 0;
   for (const abs of files) {
     const rel = relOf(rootFwd, abs);
-    seen.add(rel);
     const st = fs.statSync(abs);
     const size = st.size;
     const mtimeMs = Math.round(st.mtimeMs);
     const prev = data.docs[rel];
     if (prev && prev.size === size && prev.mtimeMs === mtimeMs) {
+      seen.add(rel);
       unchanged++;
       continue;
     }
@@ -263,11 +263,14 @@ function updateShard(root, { create = false, exclude, force = false } = {}) {
     if (prev && prev.hash === hash) {
       prev.size = size;
       prev.mtimeMs = mtimeMs;
+      seen.add(rel);
       retouched++;
       continue;
     }
     const mem = readMemoryFile(rootFwd, abs);
     if (!mem) continue;
+    if (isNoIndex(mem.fm)) continue; // 不进 seen → 下面的清理循环把它从倒排和数据里撤掉
+    seen.add(rel);
     data.docs[rel] = packDoc(mem, hash, size, mtimeMs);
     if (prev) {
       mini.replace(miniDocument(mem));

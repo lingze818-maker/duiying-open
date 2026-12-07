@@ -38,6 +38,62 @@ function slugify(s, max = 24) {
   return safeSegment(s, max).toLowerCase() || "memo";
 }
 
+/** 勘误时从旧条目 frontmatter 里撤掉或改写的键。 */
+const CORRECTION_KEYS = new Set(["suppress", "suppress_when", "superseded_by", "corrected_at"]);
+
+/** 旧条目在语料根内的相对路径校验：必须是相对 .md，不许越出根、不进索引目录。 */
+function withinRootRel(root, p) {
+  const raw = String(p ?? "").replace(/\\/g, "/").trim();
+  if (!raw) return { error: "replaces 不能为空" };
+  if (isAbsolutePath(raw)) return { error: "replaces 必须是相对语料根的路径，不接受绝对路径" };
+  if (!raw.toLowerCase().endsWith(".md")) return { error: "replaces 必须指向一篇 .md 条目" };
+  const parts = raw.split("/");
+  if (parts.some(seg => !seg || seg === "." || seg === "..")) return { error: "replaces 含非法路径段" };
+  if (parts.some(seg => seg === ".duiying" || seg === "node_modules" || seg === ".git")) {
+    return { error: "replaces 指向索引/依赖目录，不是记忆条目" };
+  }
+  const rootAbs = path.resolve(root);
+  const abs = path.resolve(rootAbs, ...parts);
+  const rel = path.relative(rootAbs, abs).split(path.sep).join("/");
+  if (rel !== raw) return { error: "replaces 越出语料根" };
+  return { rel, abs };
+}
+
+/**
+ * 把旧条目改成「撤出检索面、留着追溯」：suppress: true + superseded_by + corrected_at。
+ * 保留正文原样供人工追溯；检索侧看到 suppress 就整篇剔除，不再输出错误摘录。
+ * 只动 frontmatter 的这几个键，其余字节原样。
+ */
+function suppressEntry(content, { superseded_by, corrected_at }) {
+  const add = [
+    "suppress: true",
+    "no_index: true", // 词面/向量索引都不收它，重建索引时也不会被重新收进去
+    `superseded_by: ${superseded_by}`,
+    `corrected_at: ${corrected_at}`,
+  ];
+  if (!content.startsWith("---\n")) {
+    return ["---", ...add, "---", "", content.replace(/^\uFEFF/, "")].join("\n");
+  }
+  const end = content.indexOf("\n---", 4);
+  if (end < 0) return ["---", ...add, "---", "", content].join("\n"); // 未闭合的头部：补一份新的，不动正文
+  const head = content.slice(4, end).split("\n");
+  const kept = [];
+  let droppingList = false;
+  for (const line of head) {
+    const m = line.match(/^([A-Za-z0-9_\-]+)\s*:/);
+    if (m) {
+      droppingList = CORRECTION_KEYS.has(m[1].toLowerCase());
+      if (droppingList) continue;
+    } else if (droppingList && /^\s*-\s/.test(line)) {
+      continue; // 被撤掉的 key 下面的列表项一并撤掉
+    } else {
+      droppingList = false;
+    }
+    kept.push(line);
+  }
+  return ["---", ...kept, ...add, content.slice(end + 1)].join("\n");
+}
+
 /**
  * 写入一条多前端贡献的记忆。
  * @param {object} p
@@ -69,6 +125,26 @@ export function ingest(p) {
   if (!content && !sourcePath) return { error: "content 与 source_path 至少给一个（落盘灌库或路径标记）" };
   if (content && sourcePath) return { error: "content 与 source_path 二选一，不混用" };
 
+  // 勘误是显式路径：调用方必须同时给 correction: true 与 replaces（指向同根内被替换的旧条目）。
+  // 缺任一参数时行为与原来完全一致——只追加，不替换。引擎不判断对错、也不代写摘要。
+  const correctionArg = p.correction;
+  const correction = correctionArg === true
+    || (correctionArg !== null && typeof correctionArg === "object" && !Array.isArray(correctionArg));
+  const replaces = String(p.replaces ?? "").trim();
+  const purge = p.purge === true
+    || (correctionArg !== null && typeof correctionArg === "object" && correctionArg.purge === true);
+  if (!correction && replaces) return { error: "给了 replaces 但没给 correction: true——普通写入只追加，不替换旧条目" };
+  if (correction && !replaces) return { error: "勘误需要 replaces：指向同一语料根内被替换的旧条目" };
+  let oldEntry = null;
+  if (correction) {
+    const checked = withinRootRel(root, replaces);
+    if (checked.error) return { error: checked.error };
+    let stat = null;
+    try { stat = fs.statSync(checked.abs); } catch { /* 下面统一报 */ }
+    if (!stat || !stat.isFile()) return { error: `replaces 指向的旧条目不存在：${checked.rel}` };
+    oldEntry = checked;
+  }
+
   const nowIso = p.ingested_at || new Date().toISOString();
   const date = nowIso.slice(0, 10);
   const stamp = nowIso.slice(0, 19).replace("T", " ");
@@ -92,6 +168,7 @@ export function ingest(p) {
   const lines = ["---", `channel: ${channel}`, `ingested_at: ${stamp}`];
   if (p.event) lines.push(`event: ${safeSegment(p.event, 40).replace(/-/g, "_")}`);
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
+  if (oldEntry) lines.push(`corrects: ${oldEntry.rel}`);
   lines.push("---", "", `# ${title}`, "");
   if (summary.length > 40) lines.push(summary, "");
   if (content) lines.push(content, "");
@@ -99,9 +176,32 @@ export function ingest(p) {
 
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(fp, lines.join("\n"), "utf8");
-  // 这个根已经有词法索引时，只更新这一次写入带到库里的变化。没有索引就不建。
-  try { refreshIndexIfPresent(root); } catch { /* 索引更新失败不影响入库；下次检索会全量扫描或再试 */ }
-  return { file: fp, mode: content ? "inline" : "reference", warnings };
+
+  // 勘误：新条目已落盘，再撤旧条目；撤不动就把新条目回滚，不留「新条没有、旧条还在」的半截状态。
+  let correctionInfo = null;
+  if (oldEntry) {
+    const newRel = path.relative(path.resolve(root), fp).split(path.sep).join("/");
+    try {
+      if (purge) fs.unlinkSync(oldEntry.abs);
+      else {
+        const before = fs.readFileSync(oldEntry.abs, "utf8");
+        fs.writeFileSync(
+          oldEntry.abs,
+          suppressEntry(before, { superseded_by: newRel, corrected_at: stamp }),
+          "utf8",
+        );
+      }
+    } catch (err) {
+      try { fs.unlinkSync(fp); } catch { /* 回滚失败也不掩盖原始错误 */ }
+      return { error: `勘误失败（新条目已回滚）：${err && err.message ? err.message : String(err)}` };
+    }
+    correctionInfo = { replaced: oldEntry.rel, action: purge ? "purged" : "suppressed" };
+  }
+
+  // 这个根已经有词法索引时，把这次写入带进库的变化更新进去；没有索引就不建。
+  // 勘误用 force 重建一次分片：旧条目改了 frontmatter 但文件还在，增量可能把它留在倒排里。
+  try { refreshIndexIfPresent(root, oldEntry ? { force: true } : undefined); } catch { /* 索引更新失败不影响入库；下次检索会全量扫描或再试 */ }
+  return { file: fp, mode: content ? "inline" : "reference", warnings, ...(correctionInfo ? { correction: correctionInfo } : {}) };
 }
 
 // ---- CLI：node engine/ingest.mjs --root <目录> --channel <前端> --summary <摘要> [--content <正文>|--source-path <路径>] [--event <标签>] ----
@@ -125,9 +225,24 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("engine/inge
     content: argv.includes("--content") ? pick("--content") : undefined,
     source_path: argv.includes("--source-path") ? pick("--source-path") : undefined,
     event: pick("--event"),
+    correction: argv.includes("--correction") ? true : undefined,
+    replaces: pick("--replaces"),
+    purge: argv.includes("--purge") ? true : undefined,
   };
   const r = ingest(payload);
   if (r.error) { console.error(`✗ ${r.error}`); process.exit(1); }
   console.log(`✓ 已入库（${r.mode === "inline" ? "落盘灌库" : "路径标记"}）：${r.file}`);
+  if (r.correction) {
+    console.log(r.correction.action === "purged"
+      ? `✓ 勘误：旧条目已删除（${r.correction.replaced}）`
+      : `✓ 勘误：旧条目已撤出检索面（${r.correction.replaced}，suppress 保留追溯）`);
+  }
+  // 勘误要与写入同批生效：该根已有向量索引时一并补差（没有就不建）。
+  if (r.correction) {
+    try {
+      const { refreshVectorIfPresent } = await import("./vector-source.mjs");
+      await refreshVectorIfPresent(payload.root);
+    } catch { /* 向量补差失败不影响这条笔记的词面检索 */ }
+  }
   for (const w of r.warnings) console.error(`⚠️ ${w}`);
 }

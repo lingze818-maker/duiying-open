@@ -142,3 +142,118 @@ test("summary 含换行：标题行保持单行（外部审库 P2）", () => {
   assert.ok(titleLine && !/[\r\n]/.test(titleLine.trim()), "标题行必须单行");
   assert.ok(r.warnings.some(w => w.includes("换行")), "应告警");
 });
+
+// ---- 勘误覆写（correction + replaces）----
+
+function relOf(root, file) {
+  return path.relative(root, file).split(path.sep).join("/");
+}
+
+test("勘误：正确条目写入，旧条目撤出检索面（suppress 保留文件）", () => {
+  const root = tmpRoot();
+  const first = ingest({
+    root, channel: "zcode",
+    summary: "缓存选型定为 Redis",
+    content: "缓存方案：早期讨论按下 Redis 准备。",
+    ingested_at: "2026-10-18T15:30:00.000Z",
+  });
+  const oldRel = relOf(root, first.file);
+  assert.ok(search({ roots: [root], keywords: ["Redis"] }).results.some(x => x.path === oldRel));
+
+  const fixed = ingest({
+    root, channel: "zcode",
+    summary: "缓存选型改为 SQLite（勘误）",
+    content: "缓存方案：人类确认之前说的 Redis 是错的，改为 SQLite。",
+    correction: true,
+    replaces: oldRel,
+    ingested_at: "2026-10-19T09:00:00.000Z",
+  });
+  assert.ok(fixed.file, fixed.error);
+  assert.deepEqual(fixed.correction, { replaced: oldRel, action: "suppressed" });
+
+  // 旧文件还在，但带 suppress / superseded_by / corrected_at；正文原样留着追溯
+  const oldMd = fs.readFileSync(path.join(root, oldRel), "utf8");
+  assert.ok(oldMd.includes("suppress: true"));
+  assert.ok(oldMd.includes(`superseded_by: ${relOf(root, fixed.file)}`));
+  assert.ok(oldMd.includes("corrected_at: 2026-10-19 09:00:00"));
+  assert.ok(oldMd.includes("早期讨论按下 Redis 准备"), "旧正文保留追溯");
+  // 新条目带 corrects 指向旧条目
+  assert.ok(fs.readFileSync(fixed.file, "utf8").includes(`corrects: ${oldRel}`));
+
+  // 检索：错误原文的查询不再命中旧条；正确内容能命中
+  const stale = search({ roots: [root], keywords: ["Redis"], detail: true });
+  assert.equal(stale.results.some(x => x.path === oldRel), false);
+  assert.equal(stale.results.some(x => (x.excerpt || "").includes("早期讨论按下 Redis")), false);
+  assert.ok(search({ roots: [root], keywords: ["SQLite"] }).results.some(x => x.path === relOf(root, fixed.file)));
+});
+
+test("不带勘误参数：replaces 被拒绝，行为仍是只追加", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const before = fs.readdirSync(path.dirname(first.file)).sort();
+
+  const r = ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", replaces: oldRel });
+  assert.ok(r.error && r.error.includes("correction"), r.error);
+  assert.deepEqual(fs.readdirSync(path.dirname(first.file)).sort(), before, "不应写入任何东西");
+  // 旧条目照常可检索（没被撤）
+  assert.ok(search({ roots: [root], keywords: ["结论"] }).results.some(x => x.path === oldRel));
+});
+
+test("勘误缺 replaces / 缺正确内容：失败且不改库", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const before = fs.readdirSync(path.dirname(first.file)).sort();
+
+  const noReplace = ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", correction: true });
+  assert.ok(noReplace.error && noReplace.error.includes("replaces"), noReplace.error);
+
+  const noSummary = ingest({ root, channel: "zcode", summary: "", content: "结论 B。", correction: true, replaces: oldRel });
+  assert.ok(noSummary.error, "空摘要应失败");
+
+  assert.deepEqual(fs.readdirSync(path.dirname(first.file)).sort(), before, "不应写入任何东西");
+  assert.ok(!fs.readFileSync(path.join(root, oldRel), "utf8").includes("suppress: true"));
+});
+
+test("勘误：非法 replaces 一律失败——绝对路径 / 越界 / 索引目录 / 非 md / 不存在 / 跨根", () => {
+  const root = tmpRoot();
+  const outside = path.join(path.dirname(root), "outside-correction.md");
+  fs.writeFileSync(outside, "# 根外条目", "utf8");
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const before = fs.readdirSync(path.dirname(first.file)).sort();
+
+  const bad = [
+    outside,
+    "../outside-correction.md",
+    ".duiying/lexical.json",
+    "ingest/zcode/not-markdown.txt",
+    "ingest/zcode/does-not-exist.md",
+    "another-root/ingest/zcode/old.md",
+  ];
+  for (const replaces of bad) {
+    const r = ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", correction: true, replaces });
+    assert.ok(r.error, `应拒绝：${replaces}`);
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(first.file)).sort(), before, "不应写入任何东西");
+  assert.ok(!fs.readFileSync(path.join(root, oldRel), "utf8").includes("suppress: true"));
+  assert.ok(fs.existsSync(outside), "根外文件不能被动到");
+});
+
+test("勘误 + purge：显式要求才物理删除旧文件", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const fixed = ingest({
+    root, channel: "zcode", summary: "新结论", content: "结论 B。",
+    correction: true, replaces: oldRel, purge: true,
+  });
+  assert.ok(fixed.file, fixed.error);
+  assert.deepEqual(fixed.correction, { replaced: oldRel, action: "purged" });
+  assert.equal(fs.existsSync(path.join(root, oldRel)), false);
+  const s = search({ roots: [root], keywords: ["结论"], detail: true });
+  assert.equal(s.results.some(x => x.path === oldRel), false);
+  assert.ok(s.results.some(x => x.path === relOf(root, fixed.file)));
+});
+

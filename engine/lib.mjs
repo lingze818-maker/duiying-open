@@ -288,6 +288,16 @@ export function isSuppressed(fm, query = []) {
 }
 
 /**
+ * 不进索引标记。勘误撤下的旧条目用 no_index: true：文件留着追溯，词面/向量索引都不收它，
+ * 后续重建索引时也不会被重新收进去。与 suppress 的区别：suppress 是「检索面剔除、索引里可以留」，
+ * no_index 是「连索引都不进」。
+ */
+export function isNoIndex(fm) {
+  const f = fm || new Map();
+  return String(f.get("no_index") ?? "").toLowerCase() === "true";
+}
+
+/**
  * 记忆状态应用（⑥取代 + ⑦沉默）——"取代而非删除，沉默而非抹除"。
  *
  * docs: [{rel, root?, score, fm, ...}]（就地降权）；opts.query: 关键词数组（suppress_when 用）
