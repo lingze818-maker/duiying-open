@@ -299,6 +299,9 @@ export const RELATION_TYPES = new Set([
   "variant_config", "business_alt", "wrong", "obsolete",
 ]);
 
+/** 默认计入同物命中的三类。 */
+const SAME_ITEM_TYPES = new Set(["exact", "recode", "temp_to_formal"]);
+
 /** 读一条条目的关系声明。没写 relation_type 时返回 null。 */
 export function relationOf(fm) {
   const f = fm || new Map();
@@ -311,7 +314,22 @@ export function relationOf(fm) {
   };
 }
 
-/** 错误关系与已失效关系：不得参与召回、排序或判分。 */
+/**
+ * 这一类关系算不算「同物命中」（规格 2.3 的同物口径）。
+ * 完全同物、新旧编码、临时代码转正默认计入；包装差异要调用方确认包装单位可等价换算
+ * （packEquivalent）才计入。同型号不同配置、业务可替代不算；错误关系与已失效关系一律不算。
+ */
+export function isSameItemRelation(type, { packEquivalent = false } = {}) {
+  const t = String(type ?? "").trim().toLowerCase();
+  if (!RELATION_TYPES.has(t)) return false;
+  if (SAME_ITEM_TYPES.has(t)) return true;
+  return t === "pack_diff" && packEquivalent === true;
+}
+
+/**
+ * 错误关系与已失效关系：不得参与召回、排序或判分。
+ * 检索主路径把它并入沉默集合——不扩散、也不作为邻居被带出；applyMemoryState 再滤一道。
+ */
 export function isInactiveRelation(fm) {
   const r = relationOf(fm);
   return !!r && r.valid && (r.type === "wrong" || r.type === "obsolete");

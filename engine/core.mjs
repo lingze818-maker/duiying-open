@@ -8,7 +8,7 @@ import {
   unigramHits, UNIGRAM_WEIGHT, UNIGRAM_NOTE,
   overlapRatio, isSuppressed, formatLocalDate, memoryKey, joinRoot,
   classifyIntent, anchorKeywords, lexicalScore, isDuplicateQuery, markSurfaced, GATE_TTL_MS,
-  isTimeOnlyQuery, supersessionApplies,
+  isTimeOnlyQuery, supersessionApplies, isInactiveRelation,
 } from "./lib.mjs";
 import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot, isTruthEntry } from "./scan.mjs";
 import { recallCandidates } from "./candidate-recall.mjs";
@@ -315,8 +315,9 @@ export function search(opts) {
     }
   }
 
+  // 沉默条目与错误/已失效关系条目同等对待：不扩散、也不作为邻居被带出——浮不上来包括联想链。
   const silenced = new Set(
-    scored.filter(r => isSuppressed(r.d.fm, silenceQuery)).map(r => r.idx),
+    scored.filter(r => isSuppressed(r.d.fm, silenceQuery) || isInactiveRelation(r.d.fm)).map(r => r.idx),
   );
 
   // 语义融合（M1.3）：向量候选按 id(=rel) 对回候选文档，语义分是 0~wVec 的**加法项**，

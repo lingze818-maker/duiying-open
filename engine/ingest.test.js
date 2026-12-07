@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { ingest } from "./ingest.mjs";
 import { search } from "./core.mjs";
+import { isSameItemRelation, RELATION_TYPES as DECLARED_TYPES } from "./lib.mjs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -434,14 +435,23 @@ test("关系: 非法类型、缺目标、目标不存在、越界都拒绝且不
     [{ relation_type: "same", relation_target: targetRel }, /relation_type 不认识/],
     [{ relation_type: "exact" }, /relation_target 不能为空/],
     [{ relation_target: targetRel }, /关系类型/],
-    [{ relation_type: "exact", relation_target: "ingest/zcode/不存在.md" }, /没找到/],
-    [{ relation_type: "exact", relation_target: "../outside.md" }, /路径|越出|不存在/],
+    // 目标路径的报错按「关系目标」说，不说成改错删除的 replaces。
+    [{ relation_type: "exact", relation_target: "ingest/zcode/不存在.md" }, /没找到关系指向的那条：ingest\/zcode\/不存在\.md 不存在/],
+    [{ relation_type: "exact", relation_target: "../outside.md" }, /关系目标（relation_target）里不能有空的、\. 或 \.\./],
+    [{ relation_type: "exact", relation_target: path.join(root, "笔记.md") }, /关系目标（relation_target）要填它在记忆库里的相对路径，不接受绝对路径/],
+    [{ relation_type: "exact", relation_target: "笔记.txt" }, /关系目标（relation_target）必须指向一篇 \.md 条目/],
+    [{ relation_type: "exact", relation_target: ".duiying/lexical.md" }, /关系目标（relation_target）指的是索引或依赖目录里的文件/],
+    // 关系只写在知识条目上。
+    [{ entry_kind: "memory", relation_type: "exact", relation_target: targetRel }, /同物关系只写在知识条目上/],
+    [{ entry_kind: "product", relation_type: "exact", relation_target: targetRel }, /同物关系只写在知识条目上/],
     [{ entry_kind: "truth" }, /truth 只能放在真值根/],
   ];
   for (const [extra, pattern] of bad) {
     const r = ingest({ root, channel: "zcode", summary: "关系", content: "说明。", ...extra });
     assert.ok(r.error, JSON.stringify(extra));
     assert.match(r.error, pattern);
+    // 调用方传的是 relation_target，报错里不该把它指到别的参数上。
+    assert.doesNotMatch(r.error, /replaces|旧条目|什么也没动/, r.error);
   }
   assert.deepEqual(fs.readdirSync(path.dirname(base.file)).sort(), before, "拒绝时不应写入任何东西");
 });
@@ -464,4 +474,47 @@ test("关系: wrong / obsolete 不上检索面，其余类型照常可检索", (
   assert.ok(found.includes(ids[2]), "完全同物关系照常可检索");
 });
 
+test("关系: 错误关系条目不参与联想扩散，带不出邻居", () => {
+  const root = tmpRoot();
+  // 邻居不含查询词「阿尔法」，自己浮不上来，只能靠含查询词的条目沿联想链带出。
+  fs.mkdirSync(path.join(root, "笔记"));
+  fs.writeFileSync(path.join(root, "笔记", "邻居.md"),
+    "---\ndate: 2026-01-01\n---\n\n# 邻居条目\n\n贝塔 伽马 德尔塔。仓库盘点记录，常规说明文字。\n", "utf8");
+  const base = ingest({ root, channel: "zcode", summary: "甲牌 型号A", content: "商品条目。" });
+  const targetRel = relOf(root, base.file);
+  const mk = type => ingest({
+    root, channel: "zcode", summary: "阿尔法同物说明", content: "阿尔法 贝塔 伽马 德尔塔。同物关系说明。",
+    relation_type: type, relation_target: targetRel,
+  });
+  const neighbour = "笔记/邻居.md";
+  const hits = () => search({ roots: [root], keywords: ["阿尔法"], limit: 10, rerank: false }).results.map(x => x.path);
+  assert.equal(hits().includes(neighbour), false, "前提：没有含查询词的条目时邻居不出现");
 
+  // 对照组：关系正常的条目照常把邻居带出来，说明这条联想链在夹具里是通的。
+  const exact = mk("exact");
+  assert.ok(hits().includes(neighbour), "对照组：完全同物关系条目应能把邻居带出来");
+
+  const wrong = mk("wrong");
+  const obsolete = mk("obsolete");
+  const found = hits();
+  assert.equal(found.includes(neighbour), false, "错误关系条目自己不上检索面，也不该把邻居带出来");
+  assert.equal(found.includes(relOf(root, wrong.file)), false);
+  assert.equal(found.includes(relOf(root, obsolete.file)), false);
+  assert.ok(found.includes(relOf(root, exact.file)), "关系正常的条目照常可检索");
+});
+
+test("关系: 计入同物命中的只有完全同物、新旧编码、临时代码转正；包装差异要确认可换算", () => {
+  // 上面八类各一条的用例要覆盖全部受控取值：这份清单与实现里的受控集合是同一份。
+  assert.deepEqual([...DECLARED_TYPES].sort(), [...RELATION_TYPES].sort());
+  for (const type of ["exact", "recode", "temp_to_formal"]) {
+    assert.equal(isSameItemRelation(type), true, type);
+  }
+  for (const type of ["variant_config", "business_alt", "wrong", "obsolete"]) {
+    assert.equal(isSameItemRelation(type), false, type);
+    assert.equal(isSameItemRelation(type, { packEquivalent: true }), false, `${type} 不因确认换算而变成同物`);
+  }
+  assert.equal(isSameItemRelation("pack_diff"), false, "包装差异缺省不计入");
+  assert.equal(isSameItemRelation("pack_diff", { packEquivalent: true }), true, "调用方确认可等价换算才计入");
+  assert.equal(isSameItemRelation("same"), false, "清单外的类型不算");
+  assert.equal(isSameItemRelation(undefined), false);
+});

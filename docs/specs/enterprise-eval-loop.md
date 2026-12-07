@@ -33,15 +33,17 @@
 |---|---|---|
 | `entry_kind` | `memory`（缺省）／`product`／`knowledge`／`truth` | 区分条目性质；`truth` 只允许出现在真值根 |
 | `review_status` | `draft`／`pending`／`approved`／`rejected`／`expired` | 知识条目生命周期；非 `approved` 不参与生产检索 |
-| `relation_type` | `exact`／`recode`／`temp_to_formal`／`pack_diff`／`variant_config`／`business_alt`／`wrong`／`obsolete` | 同物关系八类，受控取值 |
-| `relation_target` | 同根相对路径 | 与 `relation_type` 配对，仅 `knowledge` 条目使用 |
+| `relation_type` | 八类受控取值：`exact` 完全同物／`recode` 新旧编码／`temp_to_formal` 临时代码转正／`pack_diff` 包装差异／`variant_config` 同型号不同配置／`business_alt` 业务可替代／`wrong` 错误关系／`obsolete` 已失效 | 经 `ingest()` 写入，清单外的值拒绝。哪几类算同物命中见下面的计入规则 |
+| `relation_target` | 同根相对路径，指向库里已有的一篇 `.md` | 与 `relation_type` 配对。关系只写在 `knowledge` 条目上；带了关系而没写性质时缺省 `knowledge` |
 | `match_level` | `exact`／`compatible`／`similar`／`conflict`／`unknown` | 三态约束的落地字段 |
 | `source_channel` | 自由短标识 | 候选来源（`es`／`vector`／`history`／`manual`…），仅诊断用 |
 | `input_quality` | 逗号分隔标签 | 输入缺失/错位标记（如 `missing_brand`） |
 
+**哪几类算同物命中**（`engine/lib.mjs` 的 `isSameItemRelation`）：默认计入的是 `exact`／`recode`／`temp_to_formal`；`pack_diff` 要调用方确认包装单位可等价换算才计入；`variant_config` 与 `business_alt` 不计入，业务可替代单列统计；`wrong` 与 `obsolete` 一律不算。
+
 规则：
 - `review_status` 缺失视为 `approved`（兼容现有条目）；显式写 `draft`/`pending`/`rejected`/`expired` 时不参与生产检索（与 `no_index` 同效，但语义不同：`no_index` 是撤出索引，`review_status` 是未生效）。
-- `relation_type: wrong`／`obsolete` 不得参与召回、排序或判分。
+- `relation_type: wrong`／`obsolete` 不得参与召回、排序或判分：自己不上检索面，也不参与联想扩散、不把邻居带出。做法是并入检索主路径既有的沉默集合，与沉默条目同等对待。
 - 键与值都走现有 `parseFrontmatter`；未闭合头部按现有规则整体失效。
 
 ### 2.3 评测：扩展 `scripts/acceptance-dry-run.mjs`（不新建服务）
@@ -102,7 +104,7 @@ metrics: {
 | A2 | 真值根误入运行根列表时检索与评测都报错 | `eval: truth root in runtime roots is rejected` |
 | A3 | 现有 frontmatter 条目（无新键）行为不变 | `state: legacy entries unaffected` |
 | A4 | `review_status: draft` 的条目不出现在生产检索 | `state: draft knowledge is not served` |
-| A5 | `relation_type: wrong/obsolete` 不参与召回与判分 | `state: invalid relations excluded` |
+| A5 | `relation_type: wrong/obsolete` 不参与召回、排序与判分：自己不上检索面，也不参与联想扩散、不把邻居带出。八类受控取值；计入同物命中的只有 `exact`／`recode`／`temp_to_formal`，`pack_diff` 要确认可换算；关系只写在 `knowledge` 条目上；关系目标的报错按「关系目标」说，不指向 `replaces` | `关系: wrong / obsolete 不上检索面，其余类型照常可检索`、`关系: 错误关系条目不参与联想扩散，带不出邻居`、`关系: 计入同物命中的只有完全同物、新旧编码、临时代码转正；包装差异要确认可换算`、`关系: 非法类型、缺目标、目标不存在、越界都拒绝且不改库` |
 | A6 | 编码口径 Top1/Top5 与手算一致 | `eval: code metrics match hand count` |
 | A7 | 同物口径同时输出，不得只出高的 | `eval: same-item metrics always reported` |
 | A8 | `system_failed` 不计入业务拒答 | `eval: system failure not counted as refusal` |
@@ -128,7 +130,7 @@ metrics: {
 
 ## 五、边界
 
-- 不改 `engine/core.mjs` 的排序主路径（BM25、时间先验、联想扩散、词面重排）；新字段只走输出层。
+- 不改 `engine/core.mjs` 排序主路径（BM25、时间先验、联想扩散、词面重排）的算法；新字段只走输出层。唯一进排序流程的是对 `wrong`／`obsolete` 条目的排除：并入既有沉默集合，不扩散、也不被带出。库里没有这类条目时分数与顺序逐位不变。
 - 不新增数据库、不新增服务进程、不新增第二套状态机：知识状态就写在 frontmatter 里。
 - 不做客户字段硬编码：品牌、型号、类目取自条目字段，不写死任何一家的枚举。
 - 客户真实数据不进仓库；夹具一律虚构。
