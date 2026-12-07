@@ -164,15 +164,20 @@ test("compressSession: 先有消息再压缩时，有效视图只留摘要之后
 });
 
 test("session id 里的路径分隔符不会写出归档目录", () => {
-  const root = scratch();
-  const parent = dirname(root);
+  // 这条要比对「归档目录之外有没有多出东西」，父目录必须本用例独占。
+  // 以前拿系统临时目录直接当父目录比对：别的测试文件并行建目录，快照就对不上，
+  // 报成这条失败（主干上 4 次里挂 3 次，CI 偶发）。2026-12-07 修。
+  const parent = mkdtempSync(join(tmpdir(), "duiying-escape-"));
+  DIRS.push(parent);
+  const root = join(parent, "archive");
+  mkdirSync(root);
   const before = readdirSync(parent).sort();
   appendSession({
     archiveRoot: root,
     sessionId: "../../etc/passwd",
     messages: [{ role: "user", content: "虚构内容留在归档目录内" }],
   });
-  assert.deepEqual(readdirSync(parent).sort(), before);
+  assert.deepEqual(readdirSync(parent).sort(), before, "父目录不该多出任何东西");
   const files = listSessions(root);
   assert.equal(files.length, 1);
   assert.equal(files[0].sessionId.includes(".."), false);
