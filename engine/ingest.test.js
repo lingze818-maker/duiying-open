@@ -387,3 +387,20 @@ test("CLI：--removal 只删或只撤，不必带摘要与正文；输出与报�
   assert.match(noTarget.stderr, /什么也没/);
 });
 
+test("报错说人话：先说库怎么样，参数名只作细节", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const said = [
+    ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", replaces: oldRel }),
+    ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", correction: true }),
+    ingest({ root, removal: true }),
+    ingest({ root, removal: true, replaces: "../outside.md", purge: true }),
+    ingest({ root, channel: "zcode", summary: "", content: "结论 B。", correction: true, replaces: oldRel }),
+  ];
+  for (const r of said) {
+    assert.match(r.error, /这次什么也没(写|改|动)/, r.error);
+  }
+  assert.ok(fs.readFileSync(path.join(root, oldRel), "utf8").includes("结论 A。"), "旧条目没动");
+});
+
