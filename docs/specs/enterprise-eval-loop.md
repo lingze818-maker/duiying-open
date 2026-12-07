@@ -140,8 +140,24 @@ runAcceptance({
 
 ### 2.4 知识闭环
 
-- **生成**：`runDoctor` 增加一类报告 `knowledge_candidate`。输入是「AI Top5 + 采购最终选码 + 改码记录」；产出四类候选：品牌别名、品名同义词、同物异码、类目匹配规则。每条候选带：原始需求引用、Top5、最终选码、商品事实对比、出现次数、影响面。**只产草稿，不直接入库**；证据不足（<2 次独立出现且无人工确认）不产条目。
-- **落盘**：草稿经现有 `ingest()` 写成 `entry_kind: knowledge`、`review_status: draft` 的条目；正文保存证据，frontmatter 保存关系。
+- **生成**：`runDoctor(roots, exclude, { decisions })` 增加一类报告 `knowledge_candidate`。输入是决策记录：「AI Top5 + 采购最终选码 + 改码记录」；产出四类候选：品牌别名、品名同义词、同物异码、类目匹配规则。每条候选带：原始需求引用、Top5、最终选码、商品事实对比、出现次数、影响面。**只产候选，不直接入库**；证据不足（同一对词只出现一次且无人工确认）不产。提取本身是纯函数（`engine/knowledge.mjs` 的 `extractKnowledgeCandidates`），不读库、不写库；不给 `decisions` 时 `runDoctor` 的返回与原来逐字段一致。
+
+  决策记录（`{ "decisions": [ … ] }`，一条一例）：
+
+  ```js
+  {
+    case_id: "用例编号",
+    input: { brand, name, category },          // 输入解析出的字段
+    candidates: ["码1", "码2", …],              // AI Top5
+    selected: "最终选码",
+    selected_facts: { brand, name, category }, // 最终选码的商品事实
+    corrected_from: "改码前的码",               // 可选：改码记录
+    confirmed: true,                           // 可选：人工确认过
+  }
+  ```
+
+  四类的判定：品牌别名＝输入品牌与最终商品品牌不同；品名同义词＝输入品名与最终品名归一后仍不同（全角半角、空白、大小写先归一）；同物异码＝改码来源（没有就用 AI 首选）与最终选码不同；类目规则＝同一类目下 ≥2 例都选了同一品牌，且不都是输入里就明确要那个品牌。同一对证据按 `(类型, from→to)` 合并计数。
+- **落盘**：`scripts/knowledge-candidates.mjs --root … --decisions …` 调上面的提取，经现有 `ingest()` 写成 `entry_kind: knowledge`、`review_status: draft` 的草稿条目；正文保存证据表与影响面，frontmatter 保存关系（同物异码要挂商品条目时给 `--target`）。`--dry-run` 只打印候选，不写库。
 - **审核**：`ingest()` 的审核动作（MCP `memory_ingest` 的 `review` 参数）：人明确说「这条可以了」→`approve`；「这条否掉」→`reject`；「先别用」→`pending`。三种都要给 `replaces` 指向那一条。审核只改 `review_status` 与审核痕，不写新条目、不改正文；与改错、删除互斥（同给即拒绝）。
 
   状态迁移有规矩（`engine/lib.mjs` 的 `canTransitionReview`）：
@@ -181,7 +197,7 @@ runAcceptance({
 | A8 | `system_failed` 不计入业务拒答 | `eval: system failure not counted as refusal` |
 | A9 | 缺 version 时双口径评测报错 | `eval: metrics require version` |
 | A10 | 真值冲突用例被剔除且记录条数 | `eval: excluded cases are counted` |
-| A11 | 知识草稿四类各能产出；证据不足不产 | `knowledge: candidates require evidence` |
+| A11 | 知识候选四类各能产出；证据不足不产（人工确认的例外）；同一对证据合并计数；草稿带原始引用与影响面；草稿不被检索提起；不给决策时 doctor 与原来一致 | `知识候选: 四类各产出，同一对证据合并计数并带上原始用例`、`知识候选: 证据不足不产；有人工确认的一条也产`、`知识候选: 写成草稿——entry_kind knowledge、review_status draft、正文带证据与影响面；草稿不被检索提起` |
 | A12 | 审核状态非法迁移被拒（已作废的不能改回来）；重复审核幂等；审核与改错/删除互斥；状态值受控 | `审核: 状态迁移有规矩——已作废的不能改回来，重复审核幂等；与改错删除互斥`、`审核: 草稿写入带 review_status，非法状态值拒绝且不写库` |
 | A13 | 回滚后回到上一版且历史保留（旧版全文在、继任指向在、旧版退出检索面） | `审核: 审核痕只有谁与何时，不含正文；回滚保留旧版全文与继任指向` |
 | A14 | 审核痕只有谁与何时，不含正文 | `审核: 审核痕只有谁与何时，不含正文；回滚保留旧版全文与继任指向` |
