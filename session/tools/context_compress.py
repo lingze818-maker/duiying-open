@@ -54,6 +54,10 @@ def threshold_error(cfg: dict[str, Any] | None) -> str | None:
         return "context.compress_threshold 必须是数字"
     if not math.isfinite(compress):
         return f"context.compress_threshold 必须是有限数字（现为 {compress}）"
+    if compress <= 0:
+        # 兜底线 <= 0 时 budget_limit 也是 0/负数，任何非空会话都会触发机械兜底，
+        # 提醒窗口与阈值错开一起失效，而且不报任何配置错——这里直接拒绝启动
+        return f"context.compress_threshold 必须大于 0（现为 {compress}）"
     raw = cfg.get("nudge_threshold")
     if raw is None:
         return None

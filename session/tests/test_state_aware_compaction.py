@@ -238,6 +238,10 @@ def test_06b_提醒线配得不低_服务拒绝加载而不是让提醒悄悄变
         {"nudge_threshold": float("inf")},
         {"compress_threshold": "兜底", "nudge_threshold": 0.8},
         {"compress_threshold": float("inf")},
+        # 兜底线 <= 0：budget_limit 会变成 0/负数，任何非空会话都触发机械兜底，提醒窗口一起失效
+        {"compress_threshold": 0},
+        {"compress_threshold": -0.5},
+        {"compress_threshold": 0, "nudge_threshold": 0.7},
     ):
         assert threshold_error(bad) is not None, bad
     message = threshold_error({"compress_threshold": 0.8, "nudge_threshold": 0.95})
@@ -272,6 +276,7 @@ def test_06b_提醒线配得不低_服务拒绝加载而不是让提醒悄悄变
         "        return cfg\n"
         "    return patched\n"
         "def try_import():\n"
+        "    sys.modules.pop('server', None)  # 上一次加载成功会留下缓存，下一次就不会再读配置了\n"
         "    try:\n"
         "        import server\n"
         "    except SystemExit as exc:\n"
@@ -286,6 +291,8 @@ def test_06b_提醒线配得不低_服务拒绝加载而不是让提醒悄悄变
         "    ctx.pop('nudge_threshold', None)\n"
         "yaml.safe_load = with_context(old_deployment)\n"
         "try_import()\n"
+        "yaml.safe_load = with_context(lambda ctx: ctx.__setitem__('compress_threshold', 0))\n"
+        "try_import()\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", script],
@@ -298,9 +305,10 @@ def test_06b_提醒线配得不低_服务拒绝加载而不是让提醒悄悄变
     )
     assert proc.returncode == 0, proc.stderr[-1500:]
     lines = [line for line in proc.stdout.splitlines() if line.startswith(("REFUSED:", "LOADED"))]
-    assert len(lines) == 2, proc.stdout + proc.stderr[-800:]
+    assert len(lines) == 3, proc.stdout + proc.stderr[-800:]
     assert lines[0].startswith("REFUSED:") and "0.95" in lines[0], lines[0]
     assert lines[1] == "LOADED 0.63 0.7", lines[1]
+    assert lines[2].startswith("REFUSED:") and "必须大于 0" in lines[2], lines[2]
     assert "0.63" in proc.stderr  # 让了路要说一声
 
 
