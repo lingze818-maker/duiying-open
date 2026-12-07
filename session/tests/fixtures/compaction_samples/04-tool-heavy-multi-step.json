@@ -1,0 +1,16 @@
+{
+  "id": "tool-heavy-multi-step",
+  "scenario": "tool-heavy",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "先查一下记忆库里关于压缩阈值的决定，再读配置文件的 context 段，最后告诉我现在几点。"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "search_memory", "arguments": "{\"query\": \"压缩 阈值 0.90\"}"}}]},
+    {"role": "tool", "tool_call_id": "c1", "content": "命中：tools/context_compress.py 的兜底线是 max_tokens × 0.90；提醒线另定 0.80。"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\": \"config.yaml\", \"section\": \"context\"}"}}]},
+    {"role": "tool", "tool_call_id": "c2", "content": "context:\n  max_tokens: 500000\n  compress_threshold: 0.90\n  keep_recent: 5\n"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c3", "type": "function", "function": {"name": "get_current_time", "arguments": "{}"}}]},
+    {"role": "tool", "tool_call_id": "c3", "content": "2026-12-05 16:52 (+08:00)"},
+    {"role": "assistant", "content": "记忆里的结论：兜底线 0.90、提醒线 0.80，见 tools/context_compress.py。配置现值 max_tokens 500000、keep_recent 5。现在是 2026-12-05 16:52。"}
+  ],
+  "summary": "三步查询：压缩阈值——兜底线为 max_tokens × 0.90、提醒线 0.80（出处 tools/context_compress.py）；配置的 context 段现为 max_tokens 500000、compress_threshold 0.90、keep_recent 5；查询时刻为 2026-12-05 16:52（时区 +08:00）。"
+}

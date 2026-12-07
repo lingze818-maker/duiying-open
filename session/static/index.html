@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>对影会话</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f6f4ef; --ink: #1c1915; --line: #d9d3c7; --card: #fff; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #1a1916; --ink: #f3efe6; --line: #3a362f; --card: #24221e; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px/1.5 "Segoe UI", "PingFang SC", sans-serif; background: var(--bg); color: var(--ink); }
+    body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    header, footer { display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    header { flex: none; }
+    .titles { min-width: 0; flex: 1; }
+    .actions { display: flex; gap: 8px; flex: none; }
+    footer { border-bottom: 0; border-top: 1px solid var(--line); flex: none; }
+    h1 { font-size: 18px; margin: 0; }
+    #header-sub { opacity: .7; font-size: 13px; }
+    button { border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+    button.active { border-color: #8a6a32; }
+    #chat { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+    .msg { max-width: 760px; margin: 0 auto 12px; padding: 10px 12px; border-radius: 12px; background: var(--card); white-space: pre-wrap; }
+    .msg.user { background: transparent; border: 1px solid var(--line); }
+    .msg.digest { background: transparent; }
+    .digest-body { padding: 8px 0 0; white-space: pre-wrap; }
+    .tool-line { font-size: 13px; opacity: .75; }
+    #status-bar { flex: none; min-height: 1.2em; font-size: 13px; opacity: .75; padding: 0 16px 12px; }
+    #status-bar.error { color: #a33; opacity: 1; }
+    #input { flex: 1; min-height: 72px; resize: vertical; border-radius: 10px; border: 1px solid var(--line); padding: 8px; background: var(--card); color: inherit; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="titles">
+      <h1>对影会话</h1>
+      <div id="header-sub">开发轨会在接近上下文预算时压缩更早的对话</div>
+    </div>
+    <div class="actions">
+      <button id="mode-btn" type="button">开发</button>
+      <button id="clear-btn" type="button">新会话</button>
+    </div>
+  </header>
+  <main id="chat"></main>
+  <footer>
+    <textarea id="input" placeholder="输入后 Enter 发送，Shift+Enter 换行"></textarea>
+    <button id="send-btn" type="button">发送</button>
+  </footer>
+  <div id="status-bar"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

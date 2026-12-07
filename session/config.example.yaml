@@ -1,0 +1,81 @@
+# 复制为 config.yaml 后再改。config.yaml 不进仓库。
+# 这里没有人格、亲密或私人目录。companion、即时通讯、事件抽取和本机命令默认关闭。
+
+server:
+  host: 127.0.0.1
+  port: 8765
+
+api:
+  provider: deepseek
+  base_url: https://api.deepseek.com
+  model: deepseek-chat
+  thinking: disabled
+  tool_thinking: disabled
+  temperature: 0.7
+  max_retries: 2
+  retry_delays: [1, 2]
+  companion:
+    enabled: false
+
+context:
+  enabled: true
+  max_tokens: 120000
+  model_max_tokens: 1000000
+  compress_threshold: 0.90
+  nudge_threshold: 0.80
+  keep_recent: 3
+  chars_per_token: 2
+
+memory:
+  retrieval_backend: local
+  retrieval_context_turns: 4
+  retrieval_assistant_tail: 240
+  layers: []
+  keep_layers_on_compress: false
+  index_roots: []
+  open_surface:
+    enabled: false
+    # 留空则用仓库根目录的 engine/surface.mjs，不在 session 里再放一份引擎。
+    script: ""
+    node: node
+    roots: []
+    timeout_seconds: 8
+    limit: 5
+    json: true
+    gate: true
+    rerank: false
+
+verbatim:
+  enabled: false
+  sources: []
+
+files:
+  enabled: false
+  index_roots: []
+
+events:
+  enabled: false
+
+mcp:
+  enabled: false
+  servers: []
+
+im:
+  enabled: false
+  qq:
+    enabled: false
+
+tools:
+  enabled: true
+  dev_enabled: false
+  toolbox_enabled: false
+  agent_loop: true
+  max_rounds: 5
+  force_tools_on_factual: false
+  skip_model_tools_if_prefetch: true
+  tool_choice_required: false
+  tool_choice_required_actions: false
+  tasks: []
+
+network:
+  api_proxy_mode: direct

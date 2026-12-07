@@ -1,0 +1,14 @@
+{
+  "id": "mixed-dinner-and-deadline",
+  "scenario": "chitchat-with-task",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "晚饭吃了碗牛肉面，26 块，比上次涨了 3 块。"},
+    {"role": "assistant", "content": "涨得挺快。工作那边别忘了，周五 18:00 前要把周报交了。"},
+    {"role": "user", "content": "嗯，周报在 reports/weekly/w48.md，现在写了两节，还差 3 节。"},
+    {"role": "assistant", "content": "那今天至少补 1 节。w48 的周报模板用的是不是 reports/templates/weekly.md？"},
+    {"role": "user", "content": "对，就那个模板。周五是 2026-12-12，别记错。"},
+    {"role": "assistant", "content": "好：2026-12-12 18:00 前交 reports/weekly/w48.md，用 reports/templates/weekly.md 模板，还差 3 节，今天补 1 节。"}
+  ],
+  "summary": "闲聊：晚饭牛肉面 26 元（比上次涨了 3 元）。任务：第 48 周的周报 reports/weekly/w48.md 已写两节、还差 3 节，今天至少补 1 节；须在 2026-12-12 18:00 前提交，模板为 reports/templates/weekly.md。"
+}

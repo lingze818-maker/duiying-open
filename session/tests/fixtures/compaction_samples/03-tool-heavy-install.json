@@ -1,0 +1,15 @@
+{
+  "id": "tool-heavy-install",
+  "scenario": "tool-heavy",
+  "fictional": true,
+  "messages": [
+    {"role": "user", "content": "装一下 rich 13.9.4 和 textual 0.86.0，用国内镜像。"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{\"cmd\": \"pip install rich==13.9.4 textual==0.86.0\"}"}}]},
+    {"role": "tool", "tool_call_id": "c1", "content": "ERROR: Could not find a version that satisfies the requirement textual==0.86.0 (from versions: 0.85.0, 0.86.1)"},
+    {"role": "user", "content": "那就 textual 用 0.86.1 吧。"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "run_command", "arguments": "{\"cmd\": \"pip install rich==13.9.4 textual==0.86.1\"}"}}]},
+    {"role": "tool", "tool_call_id": "c2", "content": "Successfully installed rich-13.9.4 textual-0.86.1"},
+    {"role": "assistant", "content": "装好了：rich 13.9.4、textual 0.86.1。0.86.0 镜像上没有，按你说的换了 0.86.1，另外还有 0.85.0 可选。"}
+  ],
+  "summary": "依赖安装：rich 固定 13.9.4 已装；textual 指定的 0.86.0 在镜像上不存在，经确认改装 0.86.1（另有 0.85.0 可选）。两者均已安装成功。"
+}

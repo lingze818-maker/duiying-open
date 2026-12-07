@@ -1,0 +1,6 @@
+{
+  "name": "duiying-session",
+  "private": true,
+  "type": "commonjs",
+  "description": "对影会话服务的前端脚本按 CommonJS 执行，避免被仓库根目录的 type=module 当成 ES 模块。"
+}
