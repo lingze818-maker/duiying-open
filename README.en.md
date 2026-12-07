@@ -70,7 +70,11 @@ Node 18 or newer. Nothing to install. MCP adds vector neighbors only when the op
 >
 > `--no-index` or `DUIYING_INDEX=0` forces the full scan. Vectors are not on by
 > default: without the optional package or `<root>/.duiying/vectors`, MCP stays
-> lexical. Word, PDF, and WPS files are still not converted.
+> lexical. Directory sync still does not convert Word, PDF, or WPS
+> (`markdownConverter` stays null). PDF and WPS are not implemented. Optional
+> Word (`.docx`) and Excel (`.xlsx` / `.xls`) import is a separate path,
+> `engine/importer.mjs`: install `mammoth` or `xlsx` locally, or that file is
+> skipped and the reason is recorded.
 
 ## Quick start
 
@@ -218,6 +222,7 @@ The repository root is the memory retrieval engine. [session/](session/README.md
 - [x] v0.2 batch 2: supersede markers / silence list / doctor checkup
 - [x] v0.3: search noise fixes and contract alignment / per-root identity / frontmatter memory dates / surface gate and lexical rerank / time-only queries and per-claim supersede
 - [x] v0.4: CJK unigram fallback only when bigram and synonym expansion both miss / frozen eval set `evals/frozen/2026-11-22/` / company-document pull (`DUIYING_HOOK_SYNC` default off)
+- [x] v0.5.0-enterprise-preview (this version is already in `package.json`; no new tag yet): optional vectors on MCP, session-archive MCP, the `session/` service, correction override, optional Word/Excel import. PDF and WPS are not implemented. See [CHANGELOG](CHANGELOG.md)
 - [ ] Batch 3 (under evaluation): idle-time LLM candidate extraction (human-confirmed) / stable profile layer
 - [ ] Auto-generated MCP contract docs / agent-skill distribution
 - [x] Live demo GIF

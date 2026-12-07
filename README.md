@@ -206,7 +206,7 @@ node engine/surface.mjs --doctor --root ./我的记忆库
 
 - [前端接入契约](docs/接入契约.md)
 - [边界说明](docs/边界说明.md)（数据留在本机、只读授权目录、检索不代为决定）
-- [使用说明](docs/使用说明.md)（怎么打开、怎么问、怎么读引用、怎么让一篇沉默）
+- [使用说明](docs/使用说明.md)（怎么打开、怎么问、怎么读引用、怎么让一篇沉默、怎么做勘误覆写）
 - [操作手册](docs/操作手册.md)（接上、改授权根、体检、同步、升级与卸下）
 - [可选向量](docs/可选向量.md)（默认仍是词面；依赖或索引缺失时软退回）
 - 通用 MCP 粘贴稿：[mcp/client.mcp.json](mcp/client.mcp.json)（`<插件目录>` 与 `<授权记忆根>` 换成实际路径；不绑定某一个前端）
@@ -222,6 +222,7 @@ node engine/surface.mjs --doctor --root ./我的记忆库
 - [x] v0.2 批二：取代标记 / 沉默列表 / doctor 体检
 - [x] v0.3：检索降噪与契约对齐 / 多根身份 / frontmatter 记忆日期 / 上浮门控与词面重排 / 只问时间与按条取代
 - [x] v0.4：CJK 单字回退（仅 bigram 与同义词扩展都零命中）/ 冻结评测集 `evals/frozen/2026-11-22/` / 公司文档拉取（`DUIYING_HOOK_SYNC` 默认关）
+- [x] v0.5.0-enterprise-preview（此号已写在 `package.json`，尚未另打标签）：可选向量接到 MCP、会话归档 MCP、`session/` 会话层、勘误覆写、可选的 Word/Excel 导入。PDF 与 WPS 仍未实现。见 [CHANGELOG](CHANGELOG.md)
 - [ ] 批三（评估中）：闲时 LLM 提炼候选记忆（人工确认入库）/ 稳定档案层
 - [x] 真机演示 GIF
 

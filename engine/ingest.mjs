@@ -9,6 +9,9 @@
  * - 内容分 event 标签（决策/会议/洞察…自由打），来源分 channel 标签（zcode/codex/…自由打）
  * - append-only：只新增不覆盖，slug 冲突自动递增后缀
  *
+ * 勘误是后来的例外，不走上面的只追加：必须同时给 correction 与 replaces
+ * 才改或删旧条目。两个都不给仍只追加。只给其中一个会拒绝，并且不改库。
+ *
  * 写入位置：<root>/ingest/<channel>/<YYYY-MM-DD>-<slug>.md
  * frontmatter 兼容引擎的零依赖 YAML 子集（key: value）。
  */
@@ -104,7 +107,10 @@ function suppressEntry(content, { superseded_by, corrected_at }) {
  * @param {string} [p.source_path] 模式 B：原文路径标记（与 content 二选一）
  * @param {string} [p.event]     事件标签（自由：decision/meeting/…）
  * @param {string} [p.ingested_at] 注入时间（ISO；缺省 now。测试确定性用）
- * @returns {{ file: string, mode: "inline"|"reference", warnings: string[] }}
+ * @param {boolean|object} [p.correction] 与 replaces 同时给出才勘误。true，或一个非数组对象。
+ * @param {string} [p.replaces]  同根相对 .md。只给 correction 或只给 replaces 会拒绝且不改库。
+ * @param {boolean} [p.purge]    true 才删除旧文件；默认把旧条目放进沉默。
+ * @returns {{ file: string, mode: "inline"|"reference", warnings: string[], correction?: object }}
  *          失败时返回 { error }
  */
 export function ingest(p) {
@@ -125,8 +131,8 @@ export function ingest(p) {
   if (!content && !sourcePath) return { error: "content 与 source_path 至少给一个（落盘灌库或路径标记）" };
   if (content && sourcePath) return { error: "content 与 source_path 二选一，不混用" };
 
-  // 勘误是显式路径：调用方必须同时给 correction: true 与 replaces（指向同根内被替换的旧条目）。
-  // 缺任一参数时行为与原来完全一致——只追加，不替换。引擎不判断对错、也不代写摘要。
+  // 勘误必须同时给出 correction 与 replaces（同根相对 .md）。
+  // 两个都不给仍只追加。只给其中一个会拒绝，并且不改库。引擎不判断对错，也不代写摘要。
   const correctionArg = p.correction;
   const correction = correctionArg === true
     || (correctionArg !== null && typeof correctionArg === "object" && !Array.isArray(correctionArg));
@@ -204,7 +210,7 @@ export function ingest(p) {
   return { file: fp, mode: content ? "inline" : "reference", warnings, ...(correctionInfo ? { correction: correctionInfo } : {}) };
 }
 
-// ---- CLI：node engine/ingest.mjs --root <目录> --channel <前端> --summary <摘要> [--content <正文>|--source-path <路径>] [--event <标签>] ----
+// ---- CLI：node engine/ingest.mjs --root <目录> --channel <前端> --summary <摘要> [--content <正文>|--source-path <路径>] [--event <标签>] [--correction --replaces <同根相对.md> [--purge]] ----
 // 脚本化批量灌库用（MCP 之外的第二入口）。JSON 传参：--json '{"root":…,"channel":…,…}'
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("engine/ingest.mjs")) {
   const argv = process.argv.slice(2);

@@ -74,7 +74,7 @@ const TOOLS = [
   },
   {
     name: "memory_ingest",
-    description: "向共享记忆库贡献一条记忆（多前端写入协议）。摘要由写入方负责（谁灌的谁写）；原文两种形态二选一：content 落盘灌库，或 source_path 路径标记（原文留原处，库只落薄条目）。channel=来源前端标识（如 zcode/codex/qq-bridge），event=内容事件标签（decision/meeting/insight…自由打）。写入后其他前端即可检索到。**勘误**：人类明确说某条是错的并给出正确内容时，带 correction: true 与 replaces（同根内旧条目的相对路径）——正确条目写入，旧条目立刻撤出检索面（suppress，文件保留可追溯）；purge: true 才物理删除旧文件。缺这两个参数时行为仍是只追加。",
+    description: "向共享记忆库贡献一条记忆（多前端写入协议）。摘要由写入方负责（谁灌的谁写）；原文两种形态二选一：content 落盘灌库，或 source_path 路径标记（原文留原处，库只落薄条目）。channel=来源前端标识（如 zcode/codex/qq-bridge），event=内容事件标签（decision/meeting/insight…自由打）。写入后其他前端即可检索到。**勘误**：人类明确说某条是错的并给出正确内容时，带 correction: true 与 replaces（同根内旧条目的相对路径）——正确条目写入，旧条目立刻撤出检索面（suppress，文件保留可追溯）；purge: true 才物理删除旧文件。correction 与 replaces 都不给，仍是只追加。只给其中一个会拒绝，并且不改库。",
     inputSchema: {
       type: "object",
       properties: {
@@ -83,8 +83,8 @@ const TOOLS = [
         content: { type: "string", description: "模式 A：原文全文落盘灌库" },
         source_path: { type: "string", description: "模式 B：原文路径标记（原文留原处，库只落薄条目）" },
         event: { type: "string", description: "可选：事件标签（decision / meeting / insight / milestone…自由打）" },
-        correction: { type: "boolean", description: "可选：显式勘误。仅在人类明确指出某条记忆是错的、并给出正确内容时使用；必须同时给 replaces" },
-        replaces: { type: "string", description: "勘误时必填：同一语料根内被替换旧条目的相对路径（.md），越界/绝对路径/跨根一律拒绝" },
+        correction: { type: "boolean", description: "可选：显式勘误。仅在人类明确指出某条记忆是错的、并给出正确内容时使用；必须同时给 replaces。只给这一个会拒绝，不改库" },
+        replaces: { type: "string", description: "勘误时必填：同一语料根内被替换旧条目的相对路径（.md），越界/绝对路径/跨根一律拒绝。只给这一个会拒绝，不改库" },
         purge: { type: "boolean", description: "可选：勘误时物理删除旧文件（默认 false——撤出检索面并保留文件便于追溯）" },
         root: { type: "array", items: { type: "string" }, description: "可选：覆盖默认语料根目录（单值数组）" },
       },

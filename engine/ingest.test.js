@@ -187,7 +187,7 @@ test("勘误：正确条目写入，旧条目撤出检索面（suppress 保留�
   assert.ok(search({ roots: [root], keywords: ["SQLite"] }).results.some(x => x.path === relOf(root, fixed.file)));
 });
 
-test("不带勘误参数：replaces 被拒绝，行为仍是只追加", () => {
+test("只给 replaces、不给 correction：拒绝且不改库", () => {
   const root = tmpRoot();
   const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
   const oldRel = relOf(root, first.file);

@@ -180,6 +180,12 @@ test("MCP tools/list 含 session_archive，stdio 可调用", () => {
   assert.equal(msgs[1].result.serverInfo.version, "0.5.0-enterprise-preview");
   const names = msgs[2].result.tools.map(tool => tool.name);
   assert.deepEqual(names, ["memory_surface", "memory_doctor", "memory_ingest", "session_archive"]);
+  const ingest = msgs[2].result.tools.find(item => item.name === "memory_ingest");
+  assert.match(ingest.description, /都不给，仍是只追加/);
+  assert.match(ingest.description, /只给其中一个会拒绝，并且不改库/);
+  assert.doesNotMatch(ingest.description, /缺这两个参数时行为仍是只追加/);
+  assert.match(ingest.inputSchema.properties.correction.description, /只给这一个会拒绝，不改库/);
+  assert.match(ingest.inputSchema.properties.replaces.description, /只给这一个会拒绝，不改库/);
   const tool = msgs[2].result.tools.find(item => item.name === "session_archive");
   assert.deepEqual(tool.inputSchema.properties.action.enum, [
     "append", "compress", "search", "view", "read", "list",
