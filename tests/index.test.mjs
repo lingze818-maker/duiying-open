@@ -10,6 +10,9 @@ import {
 } from "../engine/candidate-recall.mjs";
 import { duiyingExtensions } from "../mcp/extensions.mjs";
 import { checkFrozenSet, loadFrozen } from "./frozen-eval.mjs";
+import { ingest } from "../engine/ingest.mjs";
+import { refreshIndexIfPresent } from "../engine/candidate-recall.mjs";
+import { readVectorManifest, vectorDir, updateVectorIndex } from "../engine/vector-source.mjs";
 
 const EXAMPLE = path.resolve("examples/partner-xiaolin");
 const available = recallBackendAvailable();
@@ -220,4 +223,56 @@ test("虚构大库：索引查询不读完全部正文，并仍守住沉默", { 
   assert.ok(meta.materialized < 10, `materialized ${meta.materialized}`);
   assert.ok(meta.shardDocs > 1000);
   console.log(`[index-bench] files=${n + 2} full_scan_ms=${fullMs.toFixed(1)} index_query_ms=${idxMs.toFixed(1)} materialized=${meta.materialized}`);
+});
+
+// ---- 勘误覆写与索引（同一次写入里旧条目从索引消失）----
+
+function relOf(root, file) {
+  return path.relative(root, file).split(path.sep).join("/");
+}
+
+test("勘误：词面索引里旧条目消失，只留正确条目", { skip: skipWithoutMini }, () => {
+  const root = tmp();
+  const first = ingest({ root, channel: "zcode", summary: "缓存选型定为 Redis", content: "早期按 Redis 准备。" });
+  const oldRel = relOf(root, first.file);
+  assert.equal(refreshIndex(root, { create: true }).ok, true);
+  const before = JSON.parse(fs.readFileSync(indexFile(root), "utf8"));
+  assert.ok(oldRel in before.docs, "建索引时旧条目应在");
+
+  const fixed = ingest({
+    root, channel: "zcode", summary: "缓存选型改为 SQLite（勘误）", content: "确认 Redis 是错的，改为 SQLite。",
+    correction: true, replaces: oldRel,
+  });
+  assert.ok(fixed.file, fixed.error);
+  assert.equal(refreshIndexIfPresent(root).ok, true);
+
+  const after = JSON.parse(fs.readFileSync(indexFile(root), "utf8"));
+  assert.equal(oldRel in after.docs, false, "旧条目应从索引消失");
+  assert.ok(relOf(root, fixed.file) in after.docs, "正确条目应在索引里");
+  const stale = search({ roots: [root], keywords: ["Redis"], detail: true });
+  assert.equal(stale.results.some(r => r.path === oldRel), false);
+});
+
+test("勘误：向量索引里旧条目消失（假嵌入器，不依赖真模型）", async () => {
+  const root = tmp();
+  const first = ingest({ root, channel: "zcode", summary: "缓存选型定为 Redis", content: "早期按 Redis 准备。" });
+  const oldRel = relOf(root, first.file);
+  const fake = {
+    dim: 4,
+    embed: async texts => texts.map((t, i) => [1, (i % 3) / 10, 0, 0]),
+    embedQuery: async () => [1, 0, 0, 0],
+  };
+  const built = await updateVectorIndex(root, { create: true, embedder: fake });
+  assert.equal(built.ok, true, JSON.stringify(built));
+  assert.ok(oldRel in readVectorManifest(vectorDir(root)).files, "建索引时旧条目应在");
+
+  const fixed = ingest({
+    root, channel: "zcode", summary: "缓存选型改为 SQLite（勘误）", content: "确认 Redis 是错的，改为 SQLite。",
+    correction: true, replaces: oldRel,
+  });
+  assert.ok(fixed.file, fixed.error);
+  const updated = await updateVectorIndex(root, { embedder: fake });
+  assert.equal(updated.ok, true, JSON.stringify(updated));
+  assert.equal(oldRel in readVectorManifest(vectorDir(root)).files, false, "旧条目应从向量索引消失");
+  assert.ok(relOf(root, fixed.file) in readVectorManifest(vectorDir(root)).files);
 });

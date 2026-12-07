@@ -16,6 +16,7 @@ import {
   INDEX_DIR_NAME, SKIP_DIRS, readMemoryWithinRoot, resolvedRoot, walkMarkdown,
 } from "./scan.mjs";
 import { LocalFileStore } from "./vector-store.mjs";
+import { isNoIndex, parseFrontmatter } from "./lib.mjs";
 
 const FORMAT = 1;
 const MANIFEST_NAME = "manifest.json";
@@ -264,6 +265,8 @@ export async function updateVectorIndex(root, opts = {}) {
     }
     let text = buf.toString("utf8");
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    // no_index（勘误撤下的旧条目）不进向量索引：不嵌入、不进 nextFiles，随后按「文件消失」删掉。
+    if (isNoIndex(parseFrontmatter(text))) continue;
     todo.push({ rel, hash, text, isNew: !prev && !alive.has(rel) });
   }
 
