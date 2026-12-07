@@ -7,6 +7,8 @@
 
 这里只留尚未合入 main 的变更。
 
+- **改错与删除按平时的话说**：人不必知道 `purge`、`correction`、`replaces` 这类参数名。接了 MCP 的前端里，说「这条写错了，改成……」就写入正确内容、写错的那条不再被提起（文件保留）；说「旧的删掉」才删除文件；说「把这条删掉」「不要这条了」可以直接删除，不必再交一篇正确内容（新增 `removal: true`，与 `replaces` 同给）；说「先别删，留着」只让它不再被提起。目标由模型从 `memory_surface` 的结果里取，没定位到唯一一条时停手。查多个库时，`memory_surface` 的每条结果改写库内的相对路径，下一行「库:」写它所在的库（此前是「库目录/相对路径」拼在一起，照着填会被当成绝对路径拒绝）；单库不变。`memory_ingest` 的工具说明、结果文本和报错按人的说法重写；`summary` 与 `channel` 不再列为 schema 必填（写新条目时仍由引擎校验）。CLI 加 `--removal`。人读说明（使用说明、边界说明、操作手册）与接入契约一起对齐。双保险与路径校验不变：意图与目标缺一个会拒绝且不改库，只认布尔 `true`；越界、绝对路径、跨根一律拒绝；人没明确说删时不物理删除；引擎不判断对错，也不代写摘要。
+
 ## [0.5.0-enterprise-preview]
 
 `package.json` 为 `0.5.0-enterprise-preview`。这个预览号尚未另打新标签，本节不写发布日期。下面是 0.4.0 标签之后已经合入 main 的变更。CLI 文本引擎行、JSON 字段 `engine`（`duiying-open/0.5.0-enterprise-preview`）与 MCP `serverInfo.version` 仍从 `package.json` 读取。

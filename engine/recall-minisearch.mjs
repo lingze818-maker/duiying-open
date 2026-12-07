@@ -234,7 +234,7 @@ function updateShard(root, { create = false, exclude, force = false } = {}) {
     let added = 0;
     for (const abs of files) {
       const mem = readMemoryFile(rootFwd, abs);
-      if (!mem || isNoIndex(mem.fm)) continue; // no_index（勘误撤下的旧条目）不进索引
+      if (!mem || isNoIndex(mem.fm)) continue; // no_index（人确认写错、或要求只撤下的旧条目）不进索引
       const st = fs.statSync(abs);
       data.docs[mem.rel] = packDoc(mem, sha256(abs), st.size, Math.round(st.mtimeMs));
       mini.add(miniDocument(mem));

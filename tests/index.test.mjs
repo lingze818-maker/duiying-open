@@ -276,3 +276,26 @@ test("勘误：向量索引里旧条目消失（假嵌入器，不依赖真模�
   assert.equal(oldRel in readVectorManifest(vectorDir(root)).files, false, "旧条目应从向量索引消失");
   assert.ok(relOf(root, fixed.file) in readVectorManifest(vectorDir(root)).files);
 });
+
+test("只撤/只删：词面索引里旧条目消失，且不新添任何条目", { skip: skipWithoutMini }, () => {
+  const root = tmp();
+  const first = ingest({ root, channel: "zcode", summary: "缓存选型定为 Redis", content: "早期按 Redis 准备。" });
+  const oldRel = relOf(root, first.file);
+  assert.equal(refreshIndex(root, { create: true }).ok, true);
+  assert.ok(oldRel in JSON.parse(fs.readFileSync(indexFile(root), "utf8")).docs, "建索引时旧条目应在");
+
+  const hushed = ingest({ root, removal: true, replaces: oldRel });
+  assert.ok(!hushed.error, hushed.error);
+  assert.equal(refreshIndexIfPresent(root).ok, true);
+  let docs = JSON.parse(fs.readFileSync(indexFile(root), "utf8")).docs;
+  assert.equal(oldRel in docs, false, "只撤后旧条目应从索引消失");
+  assert.deepEqual(Object.keys(docs), [], "只撤不新添条目");
+  assert.equal(search({ roots: [root], keywords: ["Redis"], detail: true }).results.length, 0);
+
+  // 已沉默的条目接着删：索引里本来就没有它，照常成功
+  const gone = ingest({ root, removal: true, replaces: oldRel, purge: true });
+  assert.deepEqual(gone.removal, { target: oldRel, action: "purged" });
+  assert.equal(refreshIndexIfPresent(root).ok, true);
+  docs = JSON.parse(fs.readFileSync(indexFile(root), "utf8")).docs;
+  assert.deepEqual(Object.keys(docs), []);
+});
