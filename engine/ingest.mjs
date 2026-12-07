@@ -12,6 +12,10 @@
  * 勘误是后来的例外，不走上面的只追加：必须同时给 correction 与 replaces
  * 才改或删旧条目。两个都不给仍只追加。只给其中一个会拒绝，并且不改库。
  *
+ * 只删或只撤是另一种明确的意图：removal 与 replaces 同时给出，才动那条旧条目。
+ * 它不需要正确内容——人只说「这条删掉」时，不该为了过校验去编一篇。
+ * 默认把旧条目放进沉默，purge 为 true 才物理删除。
+ *
  * 写入位置：<root>/ingest/<channel>/<YYYY-MM-DD>-<slug>.md
  * frontmatter 兼容引擎的零依赖 YAML 子集（key: value）。
  */
@@ -63,7 +67,8 @@ function withinRootRel(root, p) {
 }
 
 /**
- * 把旧条目改成「撤出检索面、留着追溯」：suppress: true + superseded_by + corrected_at。
+ * 把旧条目改成「撤出检索面、留着追溯」：suppress: true + no_index: true + corrected_at。
+ * 有继任篇时再写 superseded_by；只撤不换（removal）时没有继任，沿用条目原有的指向。
  * 保留正文原样供人工追溯；检索侧看到 suppress 就整篇剔除，不再输出错误摘录。
  * 只动 frontmatter 的这几个键，其余字节原样。
  */
@@ -71,9 +76,9 @@ function suppressEntry(content, { superseded_by, corrected_at }) {
   const add = [
     "suppress: true",
     "no_index: true", // 词面/向量索引都不收它，重建索引时也不会被重新收进去
-    `superseded_by: ${superseded_by}`,
-    `corrected_at: ${corrected_at}`,
   ];
+  if (superseded_by) add.push(`superseded_by: ${superseded_by}`);
+  add.push(`corrected_at: ${corrected_at}`);
   if (!content.startsWith("---\n")) {
     return ["---", ...add, "---", "", content.replace(/^\uFEFF/, "")].join("\n");
   }
@@ -85,7 +90,8 @@ function suppressEntry(content, { superseded_by, corrected_at }) {
   for (const line of head) {
     const m = line.match(/^([A-Za-z0-9_\-]+)\s*:/);
     if (m) {
-      droppingList = CORRECTION_KEYS.has(m[1].toLowerCase());
+      droppingList = CORRECTION_KEYS.has(m[1].toLowerCase())
+        && !(m[1].toLowerCase() === "superseded_by" && !superseded_by);
       if (droppingList) continue;
     } else if (droppingList && /^\s*-\s/.test(line)) {
       continue; // 被撤掉的 key 下面的列表项一并撤掉
@@ -98,25 +104,70 @@ function suppressEntry(content, { superseded_by, corrected_at }) {
 }
 
 /**
+ * 只删或只撤一条已有条目：人明确说「删掉」「不要这条了」时走这里。
+ * 不需要正确内容，也不新写任何笔记；默认把旧条目放进沉默（文件留着追溯），
+ * purge 为 true 才物理删除。路径校验与勘误同一条：同一语料根内已有的相对 .md。
+ * @returns {{ file: null, mode: "removal", warnings: string[], removal: { target: string, action: "purged"|"suppressed" } }}
+ *          失败时返回 { error }，此时旧条目没动。
+ */
+function removeEntry(root, replaces, { purge, ingested_at }) {
+  const checked = withinRootRel(root, replaces);
+  if (checked.error) return { error: checked.error };
+  let stat = null;
+  try { stat = fs.statSync(checked.abs); } catch { /* 下面统一报 */ }
+  if (!stat || !stat.isFile()) return { error: `replaces 指向的旧条目不存在：${checked.rel}` };
+
+  const stamp = (ingested_at || new Date().toISOString()).slice(0, 19).replace("T", " ");
+  const why = err => (err && err.message ? err.message : String(err));
+  if (purge) {
+    try { fs.unlinkSync(checked.abs); }
+    catch (err) { return { error: `删除失败（旧条目没动）：${why(err)}` }; }
+  } else {
+    try {
+      const before = fs.readFileSync(checked.abs, "utf8");
+      fs.writeFileSync(checked.abs, suppressEntry(before, { corrected_at: stamp }), "utf8");
+    } catch (err) { return { error: `撤出检索面失败（旧条目没动）：${why(err)}` }; }
+  }
+
+  // 该根已有词面索引时同步：旧条目要么没了、要么带了 no_index，不该再留在索引里；没有索引就不建。
+  try { refreshIndexIfPresent(root, { force: true }); } catch { /* 索引更新失败不影响这次操作；下次检索会全量扫描或再试 */ }
+  return { file: null, mode: "removal", warnings: [], removal: { target: checked.rel, action: purge ? "purged" : "suppressed" } };
+}
+
+/**
  * 写入一条多前端贡献的记忆。
  * @param {object} p
  * @param {string} p.root        语料根（必填）
- * @param {string} p.channel     来源前端标识（必填，作子目录）
- * @param {string} p.summary     摘要（必填，写入方负责；标题行超 40 字自动截断）
+ * @param {string} p.channel     来源前端标识（写入新条目时必填，作子目录）
+ * @param {string} p.summary     摘要（写入新条目时必填，写入方负责；标题行超 40 字自动截断）
  * @param {string} [p.content]   模式 A：原文落盘（与 source_path 二选一）
  * @param {string} [p.source_path] 模式 B：原文路径标记（与 content 二选一）
  * @param {string} [p.event]     事件标签（自由：decision/meeting/…）
  * @param {string} [p.ingested_at] 注入时间（ISO；缺省 now。测试确定性用）
  * @param {boolean|object} [p.correction] 与 replaces 同时给出才勘误。true，或一个非数组对象。
+ * @param {boolean} [p.removal]  与 replaces 同时给出才只删或只撤那条旧条目：不用给 channel、summary 和正确内容。
  * @param {string} [p.replaces]  同根相对 .md。只给 correction 或只给 replaces 会拒绝且不改库。
  * @param {boolean} [p.purge]    true 才删除旧文件；默认把旧条目放进沉默。
  * @returns {{ file: string, mode: "inline"|"reference", warnings: string[], correction?: object }}
+ *          只删/只撤时返回 { file: null, mode: "removal", warnings, removal: { target, action } }
  *          失败时返回 { error }
  */
 export function ingest(p) {
   const warnings = [];
   const root = p.root ? String(p.root).trim() : "";
   if (!root) return { error: "root 不能为空" };
+
+  // 改错（correction）与只删/只撤（removal）是两种并列的明确意图，都只认严格的 true，也都靠 replaces 指向目标。
+  // 引擎不判断对错，也不读自然语言——意图由调用方在人类明确表态后才给出。
+  const correctionArg = p.correction;
+  const correction = correctionArg === true
+    || (correctionArg !== null && typeof correctionArg === "object" && !Array.isArray(correctionArg));
+  if (correction && p.removal === true) {
+    return { error: "correction 与 removal 只能给一个：要写下正确内容用 correction，只删或只撤用 removal" };
+  }
+  // 只删/只撤不写新条目，所以不经过下面 channel / summary / content 的必填校验。
+  if (p.removal === true) return removeEntry(root, p.replaces, { purge: p.purge === true, ingested_at: p.ingested_at });
+
   const channel = safeSegment(p.channel ?? "", 40);
   if (!p.channel || !String(p.channel).trim()) return { error: "channel 不能为空（来源前端标识，如 zcode/codex/qq-bridge）" };
   if (!channel) return { error: "channel 清洗后为空" };
@@ -133,9 +184,6 @@ export function ingest(p) {
 
   // 勘误必须同时给出 correction 与 replaces（同根相对 .md）。
   // 两个都不给仍只追加。只给其中一个会拒绝，并且不改库。引擎不判断对错，也不代写摘要。
-  const correctionArg = p.correction;
-  const correction = correctionArg === true
-    || (correctionArg !== null && typeof correctionArg === "object" && !Array.isArray(correctionArg));
   const replaces = String(p.replaces ?? "").trim();
   const purge = p.purge === true
     || (correctionArg !== null && typeof correctionArg === "object" && correctionArg.purge === true);

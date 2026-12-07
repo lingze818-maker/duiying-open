@@ -257,3 +257,107 @@ test("勘误 + purge：显式要求才物理删除旧文件", () => {
   assert.ok(s.results.some(x => x.path === relOf(root, fixed.file)));
 });
 
+// ---- 只删 / 只撤（removal + replaces）：人明确说删或撤，不必再交一篇正确内容 ----
+
+function snapshot(dir) {
+  return fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), "utf8")]);
+}
+
+test("只删：removal + purge——不给正确内容也删，库的其余部分不动", () => {
+  const root = tmpRoot();
+  const neighbor = ingest({ root, channel: "zcode", summary: "邻近的一条", content: "无关内容。" });
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const dir = path.dirname(first.file);
+  assert.ok(search({ roots: [root], keywords: ["结论"] }).results.some(x => x.path === oldRel));
+
+  const r = ingest({ root, removal: true, replaces: oldRel, purge: true });
+  assert.ok(!r.error, r.error);
+  assert.deepEqual(r.removal, { target: oldRel, action: "purged" });
+  assert.equal(fs.existsSync(path.join(root, oldRel)), false, "旧文件应被物理删除");
+  // 没有为了过校验新写任何笔记；邻近条目一个字节没动
+  assert.deepEqual(snapshot(dir), [[path.basename(neighbor.file), fs.readFileSync(neighbor.file, "utf8")]]);
+  const s = search({ roots: [root], keywords: ["结论"], detail: true });
+  assert.equal(s.results.length, 0, "错误原文不再浮出");
+});
+
+test("只撤：removal 不带 purge——旧文件沉默保留，不新写笔记，也不写指向空处的继任", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const dir = path.dirname(first.file);
+  const before = snapshot(dir);
+
+  const r = ingest({ root, removal: true, replaces: oldRel, ingested_at: "2026-10-19T09:00:00.000Z" });
+  assert.ok(!r.error, r.error);
+  assert.deepEqual(r.removal, { target: oldRel, action: "suppressed" });
+  assert.equal(fs.readdirSync(dir).length, before.length, "不新写笔记");
+  const md = fs.readFileSync(path.join(root, oldRel), "utf8");
+  assert.ok(md.includes("suppress: true"));
+  assert.ok(md.includes("no_index: true"));
+  assert.ok(md.includes("corrected_at: 2026-10-19 09:00:00"));
+  assert.equal(md.includes("superseded_by"), false, "没有继任篇，不写假指针");
+  assert.ok(md.includes("结论 A。"), "正文留着追溯");
+  assert.equal(search({ roots: [root], keywords: ["结论"], detail: true }).results.length, 0, "撤出检索面");
+});
+
+test("只删的意图必须明确：缺 replaces、意图矛盾、意图不是明确的 true，都动不了旧条目", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const dir = path.dirname(first.file);
+  const before = snapshot(dir);
+  const untouched = () => assert.deepEqual(snapshot(dir), before, "不应改动任何东西");
+
+  const noTarget = ingest({ root, removal: true, purge: true });
+  assert.ok(noTarget.error && noTarget.error.includes("replaces"), noTarget.error);
+  untouched();
+
+  const both = ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", correction: true, removal: true, replaces: oldRel, purge: true });
+  assert.ok(both.error, "两种意图不能同时给");
+  untouched();
+
+  const vague = ingest({ root, removal: "true", replaces: oldRel, purge: true });
+  assert.ok(vague.error, "意图不是明确的 true 不算数");
+  untouched();
+
+  // purge 单独给：既没有目标也没有意图，只是一次普通追加，删不了任何东西
+  const onlyPurge = ingest({ root, channel: "zcode", summary: "另一条", content: "结论 C。", purge: true });
+  assert.ok(onlyPurge.file, onlyPurge.error);
+  assert.ok(fs.readFileSync(path.join(root, oldRel), "utf8").includes("结论 A。"), "旧条目原样");
+});
+
+test("只删：路径非法、越界、不存在一律拒绝，且不改库", () => {
+  const root = tmpRoot();
+  const outside = path.join(path.dirname(root), "outside-removal.md");
+  fs.writeFileSync(outside, "# 根外条目", "utf8");
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  const dir = path.dirname(first.file);
+  const before = snapshot(dir);
+
+  for (const replaces of [outside, "../outside-removal.md", ".duiying/lexical.json", "ingest/zcode/not-markdown.txt", "ingest/zcode/does-not-exist.md", "another-root/ingest/zcode/old.md"]) {
+    const r = ingest({ root, removal: true, replaces, purge: true });
+    assert.ok(r.error, `应拒绝：${replaces}`);
+    assert.doesNotMatch(r.error, /channel|summary/, `应是因为路径本身被拒：${replaces}`);
+  }
+  assert.deepEqual(snapshot(dir), before, "不应改动任何东西");
+  assert.ok(fs.existsSync(outside), "根外文件不能被动到");
+});
+
+test("只撤后再删：已沉默的条目仍能定位并删除；先被勘误撤过的条目保留原有的继任指向", () => {
+  const root = tmpRoot();
+  const first = ingest({ root, channel: "zcode", summary: "旧结论", content: "结论 A。" });
+  const oldRel = relOf(root, first.file);
+  ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", correction: true, replaces: oldRel });
+  const fixedRel = "ingest/zcode/" + fs.readdirSync(path.join(root, "ingest", "zcode")).find(n => n.includes("新结论"));
+
+  const hushed = ingest({ root, removal: true, replaces: oldRel, ingested_at: "2026-10-20T09:00:00.000Z" });
+  assert.ok(!hushed.error, hushed.error);
+  assert.ok(fs.readFileSync(path.join(root, oldRel), "utf8").includes(`superseded_by: ${fixedRel}`), "原有的继任指向不丢");
+
+  const gone = ingest({ root, removal: true, replaces: oldRel, purge: true });
+  assert.deepEqual(gone.removal, { target: oldRel, action: "purged" });
+  assert.equal(fs.existsSync(path.join(root, oldRel)), false);
+});
+
