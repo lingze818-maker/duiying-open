@@ -12,6 +12,7 @@ import {
 } from "./lib.mjs";
 import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot, isTruthEntry } from "./scan.mjs";
 import { recallCandidates } from "./candidate-recall.mjs";
+import { diagnoseGaps } from "./diagnose.mjs";
 
 const NEAR_DUP = 0.75;
 const HINT = "除非对方问起或自然相关，不要主动罗列这些记忆。";
@@ -408,6 +409,30 @@ export function search(opts) {
   // 只问时间时顺序就是发生日。词面重排会把正文里碰巧写了时间词的一篇抬到更新的笔记前面。
   if (opts.rerank !== false && !timeOnly) applyLexicalRerank(pool, keywords.join("\n"));
 
+  // 召回诊断（规格 2.5）：各通道内部的原始名次。只走输出层，不参与打分与排序——
+  // 算名次用的是各通道自己的分数，排完就丢，不回流到 pool 的顺序。
+  const sourceRanks = new Map();
+  const noteRank = (idx, channel, rank) => {
+    if (!sourceRanks.has(idx)) sourceRanks.set(idx, {});
+    const slot = sourceRanks.get(idx);
+    if (slot[channel] === undefined) slot[channel] = rank;
+  };
+  [...scored]
+    .filter(r => r.lexical > 0 && !silenced.has(r.idx))
+    .sort((a, b) => b.lexical - a.lexical)
+    .forEach((r, i) => noteRank(r.idx, "lexical", i + 1));
+  if (vecHits?.length) {
+    const idxByKey = new Map();
+    docs.forEach((d, i) => idxByKey.set(`${d.root}\0${d.rel}`, i));
+    const rootList = roots.map(resolvedRoot);
+    [...vecHits].sort((a, b) => b.score - a.score).forEach((v, i) => {
+      for (const rootFwd of (v.root ? [resolvedRoot(v.root)] : rootList)) {
+        const idx = idxByKey.get(`${rootFwd}\0${v.id}`);
+        if (idx !== undefined && !silenced.has(idx)) noteRank(idx, "vector", i + 1);
+      }
+    });
+  }
+
   const visible = dedupeNear(pool);
   const relsByRoot = new Map();
   for (const d of docs) {
@@ -430,6 +455,10 @@ export function search(opts) {
       links: linksOf(r),
     };
     if (r.match) out.match = r.match;
+    // 召回诊断（规格 2.5）：只在有通道信息时出现；展示的结果都是进了融合池的。
+    const ranks = sourceRanks.get(r.idx);
+    if (ranks) out.source_rank = ranks;
+    out.in_pool = true;
     const sup = r.d.fm.get("superseded_by");
     const note = notes.get(memoryKey(r.d));
     const parts = [];
@@ -472,7 +501,7 @@ export function search(opts) {
 }
 
 /** doctor 体检（--doctor 与 MCP memory_doctor 共用）。 */
-export function runDoctor(roots, exclude) {
+export function runDoctor(roots, exclude, opts = {}) {
   const skip = exclude ? new Set([...SKIP_DIRS, ...exclude]) : SKIP_DIRS;
   const docs = collectDocs(roots, skip).map(d => ({
     rel: d.rel,
@@ -482,5 +511,16 @@ export function runDoctor(roots, exclude) {
     content: d.content,
     tokens: new Set(d.tf.keys()),
   }));
-  return { count: docs.length, report: doctor(docs) };
+  const report = doctor(docs);
+  // 给了召回失败例时另出一类归因（规格 2.5）：只报归因，不猜、不改检索。
+  const extra = {};
+  const failures = Array.isArray(opts?.failures) ? opts.failures : [];
+  if (failures.length) {
+    const gaps = diagnoseGaps(failures);
+    for (const g of gaps.rows) {
+      report.push({ type: "attribution_gap", file: g.case_id || "(未给用例编号)", detail: `${g.gap} — ${g.reason}` });
+    }
+    extra.gaps = gaps;
+  }
+  return { count: docs.length, report, ...extra };
 }

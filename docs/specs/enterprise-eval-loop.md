@@ -148,11 +148,32 @@ runAcceptance({
 
 ### 2.5 召回诊断
 
-- `search()` 的每条结果新增可选字段：
-  - `source_rank`: `{ [channel]: rank }`，该条在各通道的原始名次；
-  - `in_pool`: 布尔，是否进入融合池。
-- 这两项**只影响输出，不影响打分与顺序**；无来源信息时不出现该字段。
-- `runDoctor` 增加 `attribution_gap`：对给定失败例，按「真值是否在任一路候选」分成 `miss_all_channels`／`in_pool_not_ranked`／`ranked_below_cut`；证据不全时标 `insufficient_evidence`，不猜。
+- `search()` 的每条结果新增两个字段：
+  - `source_rank`: `{ [channel]: rank }`，该条在**各通道内部**的原始名次（按该通道自己的分排）。当前通道：`lexical`（词面：BM25＋标题＋短语）与 `vector`（语义近邻，只有启用向量时才有）。一条只靠联想扩散上来的邻居没有任何通道名次，这时**不出现** `source_rank`。
+  - `in_pool`: 布尔。展示出来的结果都是进了融合池的，恒为 `true`；它的用处是在失败例归因里表达「这条有没有进池」。
+- 这两项**只影响输出，不影响打分与顺序**：名次用各通道自己的分算，算完就丢，不回流到排序；冻结集与现有检索用例的分数、顺序逐位不变。
+- `runDoctor(roots, exclude, { failures })` 增加一类报告 `attribution_gap`：给了失败例才出，不给时返回与原来逐字段一致。归因判定在 `engine/diagnose.mjs` 的 `attributeGap`，四类：
+
+  | 分类 | 判据 | 说明 |
+  |---|---|---|
+  | `miss_all_channels` | 任何通道的候选里都没有真值码 | 源头就没召回 |
+  | `ranked_below_cut` | 某路有名次，但没进融合池 | 被截断线挡在外面 |
+  | `in_pool_not_ranked` | 进了融合池，但没进展示的 TopK | 排丢了 |
+  | `insufficient_evidence` | 没给通道日志或没给真值码 | 判不了，不猜 |
+
+  已经在展示里的不算失败例，归因返回 `hit` 并照实说出名次，不硬塞进三类。
+- 失败例格式（`scripts/recall-diagnose.mjs --cases <文件>` 的输入）：
+
+  ```js
+  { version: "…", cases: [ {
+      case_id, truth_code,
+      channels: { lexical: ["码…"], vector: ["码…"] },  // 按各通道自己的名次
+      pool:  ["码…"],   // 融合池，按融合分
+      shown: ["码…"],   // 最终展示的 TopK
+  } ] }
+  ```
+
+  脚本出 markdown 归因表（每条一行：分类、通道名次、池名次、展示名次、原因），`--report` 可落文件。
 - 真实通道日志的接入是后续步骤，本规格只定义字段与判据。
 
 ## 三、验收清单
@@ -173,8 +194,8 @@ runAcceptance({
 | A12 | 审核状态非法迁移被拒 | `knowledge: illegal transition rejected` |
 | A13 | 回滚后回到上一版且历史保留 | `knowledge: rollback keeps history` |
 | A14 | 审核审计不含正文 | `knowledge: audit has no content` |
-| A15 | 检索结果带 `source_rank` 时分数与顺序不变 | `search: provenance does not change ranking` |
-| A16 | 三类归因在夹具上判定正确；证据不足标注 | `diagnose: three classes on fixture` |
+| A15 | 检索结果带 `source_rank` 与 `in_pool` 时分数与顺序不变；只靠联想上来的邻居不出现 `source_rank`；向量名次也标出 | `输出字段: 展示的结果都有 in_pool，词面名次按词面分给；顺序与分数不受影响`、`输出字段: 联想带出来的邻居没有词面名次时，不给 source_rank`、`输出字段: 向量通道的名次也标出来` |
+| A16 | 三类归因在夹具上判定正确（各两例）；证据不足标注不猜；已经展示的不硬塞进三类；`runDoctor` 给了失败例才多一行 | `归因: 任一路都没召回——两例都判 miss_all_channels`、`归因: 进了通道没进池——两例都判 ranked_below_cut`、`归因: 进了池没排上——两例都判 in_pool_not_ranked`、`归因: 证据不足不猜；已经展示的不硬塞进三类`、`doctor: 给了失败例才多归因行与 gaps；不给时与原来一致` |
 | A17 | 企业页与 MCP 的审核动作效果一致 | `enterprise: review action matches mcp` |
 | A18 | 真值字段写法不对（行内注释、清单外原因、自相矛盾、多个主码）直接报错，不猜着读；合法写法变体照常接受 | `评测: 真值字段受控——行内注释、清单外原因、自相矛盾都报错，不猜着读` |
 | A19 | 剔除三项互斥，之和等于剔除总数；被剔除的用例不进严格口径分子 | `评测: 剔除三项互斥，加起来恒等于剔除总数` |
