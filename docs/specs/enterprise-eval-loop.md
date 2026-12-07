@@ -1,0 +1,143 @@
+# 企业评测与知识闭环（对影 · 规格 v0.1）
+
+> 状态：草案（2026-12-07）。来源：某企业「物料推荐工作流升级」需求文档的 4.1 / 4.8 / 4.12 / 4.14 / 4.15 与配套口径说明（客户名与真实数据不入库，仓库内只保留抽象后的条款）。
+> **定框**：这份需求即对影的开发目标——本规格描述「对影要补成什么样」，不是给某一家做适配层。做出来的能力必须与具体客户的字段解耦，客户数据只用于验证与调参。
+> SDD 约定：先本规格、后代码；每条验收条款对应一个测试名；PR 描述链接本文件。
+
+## 一、目标
+
+对影现有能力已覆盖「检索、沉默/取代、门控、体检、审计、分库权限、企业页改错删除」。本规格补齐三块，使对影能承担 PRD 的评测、知识成长与召回诊断：
+
+1. **可复现评测**：给定一批用例与真值，跑出编码／同物双口径的 Top1/Top5、有效覆盖与四态分布，且**运行侧读不到真值**。
+2. **知识闭环**：从「AI 候选 → 采购最终选码 → 改码」自动生成四类知识草稿，经审核状态生效，可回滚、可审计。
+3. **召回可归因**：检索结果带来源证据，能把失败分成「某路未召回／进池但排名丢失／都未进池」。
+
+**非目标**：不重写 ES／Milvus／外部工作流；不做报价就绪；不做 PDF/WPS 转换；不引入数据库或新依赖。
+
+## 二、接口契约
+
+### 2.1 数据：运行根与真值根分家
+
+- 两套授权根，机器上物理分开：
+  - **运行根**：正常工作流可见的记忆条目。
+  - **真值根**：评测真值，只由评测身份读取。
+- 沿用现有 `.md` + frontmatter 存储，不新建表、不新建库。
+- `engine/authz.mjs` 增加真值根判定：真值根只能由评测身份（配置里的 `evaluators`）解析；任何运行身份的可读集里不得出现真值根。
+- **误配即拒绝**：真值根出现在运行根列表里时，检索与评测都直接报错，不静默降级。
+
+### 2.2 条目 frontmatter 扩展（沿用现有解析器）
+
+在现有键（`title`/`date`/`suppress`/`suppress_when`/`superseded_by`/`no_index`/`corrects`/`corrected_at`/`ingested_at`）之外新增受控键，全部为单行 `key: value`（与零依赖 YAML 子集兼容）：
+
+| 键 | 取值 | 用途 |
+|---|---|---|
+| `entry_kind` | `memory`（缺省）／`product`／`knowledge`／`truth` | 区分条目性质；`truth` 只允许出现在真值根 |
+| `review_status` | `draft`／`pending`／`approved`／`rejected`／`expired` | 知识条目生命周期；非 `approved` 不参与生产检索 |
+| `relation_type` | `exact`／`recode`／`temp_to_formal`／`pack_diff`／`variant_config`／`business_alt`／`wrong`／`obsolete` | 同物关系八类，受控取值 |
+| `relation_target` | 同根相对路径 | 与 `relation_type` 配对，仅 `knowledge` 条目使用 |
+| `match_level` | `exact`／`compatible`／`similar`／`conflict`／`unknown` | 三态约束的落地字段 |
+| `source_channel` | 自由短标识 | 候选来源（`es`／`vector`／`history`／`manual`…），仅诊断用 |
+| `input_quality` | 逗号分隔标签 | 输入缺失/错位标记（如 `missing_brand`） |
+
+规则：
+- `review_status` 缺失视为 `approved`（兼容现有条目）；显式写 `draft`/`pending`/`rejected`/`expired` 时不参与生产检索（与 `no_index` 同效，但语义不同：`no_index` 是撤出索引，`review_status` 是未生效）。
+- `relation_type: wrong`／`obsolete` 不得参与召回、排序或判分。
+- 键与值都走现有 `parseFrontmatter`；未闭合头部按现有规则整体失效。
+
+### 2.3 评测：扩展 `scripts/acceptance-dry-run.mjs`（不新建服务）
+
+现有签名 `runAcceptance({ root, questions, limit })` 保留，新增可选入参与返回字段：
+
+```js
+runAcceptance({
+  root,                 // 运行根（必需）
+  questions,            // 现有题单，保持兼容
+  truthRoot,            // 可选：真值根；给了才做双口径评测
+  version,              // 必需（做双口径时）：{ workflow, knowledge, product, run_at }
+  limit = 10,
+})
+```
+
+返回在原字段（`ok/total/passed/failed/items`）之外追加：
+
+```js
+metrics: {
+  code:      { top1: {hit,total}, top5: {hit,total} },
+  same_item: { top1: {hit,total}, top5: {hit,total} },
+  coverage:  { with_candidates, total },
+  states:    { success_with_candidates, success_no_reliable, degraded, system_failed },
+  exclusions:{ truth_conflict, not_strict_eligible, duplicate_case },
+}
+```
+
+判定规则：
+- **编码口径**：真值主码出现在 Top1／Top5 即命中。
+- **同物口径**：Top5 中任一条与真值主码存在已生效同物关系（`exact`／`recode`／`temp_to_formal`；`pack_diff` 仅在包装单位可等价换算时计入）即命中。业务可替代单列统计，不计入同物。
+- **覆盖率**：`states.success_with_candidates / total`；`system_failed` 与 `degraded` 单列，不并入拒答。
+- **分母**：`not_strict_eligible`（真值冲突、重复用例）从严格口径分母中剔除并显式记录条数。
+- **无版本拒绝出数**：缺 `version` 时做双口径评测直接报错。
+
+### 2.4 知识闭环
+
+- **生成**：`runDoctor` 增加一类报告 `knowledge_candidate`。输入是「AI Top5 + 采购最终选码 + 改码记录」；产出四类候选：品牌别名、品名同义词、同物异码、类目匹配规则。每条候选带：原始需求引用、Top5、最终选码、商品事实对比、出现次数、影响面。**只产草稿，不直接入库**；证据不足（<2 次独立出现且无人工确认）不产条目。
+- **落盘**：草稿经现有 `ingest()` 写成 `entry_kind: knowledge`、`review_status: draft` 的条目；正文保存证据，frontmatter 保存关系。
+- **审核**：`memory_ingest` 增加审核意图（人明确说「这条可以了」→`approve`；「这条否掉」→`reject`；「先别用」→`pending`）。审核只改 `review_status`，沿用现有「取代而非删除」。
+- **生效与回滚**：`approved` 即生效；回滚＝再写一条 `corrects` 旧条目的新条目并把旧条目标 `expired`，历史不删。
+- **审计**：每次审核记 `{user, action: "knowledge-review", from, to}`，不记正文。
+
+### 2.5 召回诊断
+
+- `search()` 的每条结果新增可选字段：
+  - `source_rank`: `{ [channel]: rank }`，该条在各通道的原始名次；
+  - `in_pool`: 布尔，是否进入融合池。
+- 这两项**只影响输出，不影响打分与顺序**；无来源信息时不出现该字段。
+- `runDoctor` 增加 `attribution_gap`：对给定失败例，按「真值是否在任一路候选」分成 `miss_all_channels`／`in_pool_not_ranked`／`ranked_below_cut`；证据不全时标 `insufficient_evidence`，不猜。
+- 真实通道日志的接入是后续步骤，本规格只定义字段与判据。
+
+## 三、验收清单
+
+| # | 条款 | 测试名（拟定） |
+|---|---|---|
+| A1 | 运行身份无法解析真值根 | `authz: truth root not resolvable by runtime users` |
+| A2 | 真值根误入运行根列表时检索与评测都报错 | `eval: truth root in runtime roots is rejected` |
+| A3 | 现有 frontmatter 条目（无新键）行为不变 | `state: legacy entries unaffected` |
+| A4 | `review_status: draft` 的条目不出现在生产检索 | `state: draft knowledge is not served` |
+| A5 | `relation_type: wrong/obsolete` 不参与召回与判分 | `state: invalid relations excluded` |
+| A6 | 编码口径 Top1/Top5 与手算一致 | `eval: code metrics match hand count` |
+| A7 | 同物口径同时输出，不得只出高的 | `eval: same-item metrics always reported` |
+| A8 | `system_failed` 不计入业务拒答 | `eval: system failure not counted as refusal` |
+| A9 | 缺 version 时双口径评测报错 | `eval: metrics require version` |
+| A10 | 真值冲突用例被剔除且记录条数 | `eval: excluded cases are counted` |
+| A11 | 知识草稿四类各能产出；证据不足不产 | `knowledge: candidates require evidence` |
+| A12 | 审核状态非法迁移被拒 | `knowledge: illegal transition rejected` |
+| A13 | 回滚后回到上一版且历史保留 | `knowledge: rollback keeps history` |
+| A14 | 审核审计不含正文 | `knowledge: audit has no content` |
+| A15 | 检索结果带 `source_rank` 时分数与顺序不变 | `search: provenance does not change ranking` |
+| A16 | 三类归因在夹具上判定正确；证据不足标注 | `diagnose: three classes on fixture` |
+| A17 | 企业页与 MCP 的审核动作效果一致 | `enterprise: review action matches mcp` |
+
+## 四、回归护栏（本阶段不许退化的现有行为）
+
+1. 检索分数与顺序：`tests/search.test.mjs`、`tests/engine.test.mjs` 全绿，标定用例分数不变。
+2. 沉默/取代：`suppress`、`suppress_when`、`superseded_by` 语义与用例不变。
+3. 门控三档与词面重排：`tests/gate.test.mjs` 全绿。
+4. MCP 契约：`memory_surface` / `memory_doctor` / `memory_ingest` / `session_archive` 的 schema 与结果文本不退化（新增字段只能追加）。
+5. 企业页：检索、改错、删除、分库权限、审计行为不变。
+6. 会话层：`session/` pytest 93 全绿；`check_engine.py` PASS。
+7. 零依赖：`package.json` 依赖不增；不引入 sqlite 库。
+
+## 五、边界
+
+- 不改 `engine/core.mjs` 的排序主路径（BM25、时间先验、联想扩散、词面重排）；新字段只走输出层。
+- 不新增数据库、不新增服务进程、不新增第二套状态机：知识状态就写在 frontmatter 里。
+- 不做客户字段硬编码：品牌、型号、类目取自条目字段，不写死任何一家的枚举。
+- 客户真实数据不进仓库；夹具一律虚构。
+- 指标必须带分子、分母与版本；不接受只报一个百分比。
+
+## 六、分期（对应开发步骤表）
+
+- 一期（步骤 2–3）：真值根隔离 + 编码口径评测。
+- 二期（步骤 4–5）：同物八类 + 知识状态机。
+- 三期（步骤 6–7）：知识候选与周报。
+- 四期（步骤 8–9）：召回诊断 + 企业页/MCP 暴露审核。
+- 五期（步骤 10–12）：真实数据验证与联调（等数据与日志）。
