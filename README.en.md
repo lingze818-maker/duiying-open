@@ -147,8 +147,9 @@ Four routes — see [docs/接入契约.md](docs/接入契约.md) (Chinese; schem
   wrap `node engine/surface.mjs "$query" --root <bank> --json` in a tool definition
 - **MCP server** (any MCP host): run `node mcp/server.mjs` (stdio). The generic
   paste-ready snippet is [mcp/client.mcp.json](mcp/client.mcp.json)
-  (`memory_surface`, `memory_doctor`, `memory_ingest`). Copy the plugin
-  directory; Git is optional and there is no installer
+  (`memory_surface`, `memory_doctor`, `memory_ingest`, `session_archive`).
+  `session_archive` calls the existing session archive; the caller writes the summary.
+  Copy the plugin directory; Git is optional and there is no installer
 - **Embed in Node**: `import { tokenize, buildStats, bm25, buildLinks, spread }
   from "./engine/lib.mjs"` — pure functions, no IO, compose freely
 - **How surfacing triggers**: MCP tools are passive — the engine answers whenever

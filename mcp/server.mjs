@@ -25,6 +25,13 @@ import { search, runDoctor, displayPath } from "../engine/core.mjs";
 import { ingest } from "../engine/ingest.mjs";
 import { refreshVectorIfPresent } from "../engine/vector-source.mjs";
 import { flagEnabled } from "../engine/lib.mjs";
+import {
+  SESSION_ACTIONS,
+  defaultArchiveRoot,
+  dispatchSession,
+  searchArchive,
+  listSessions,
+} from "../engine/session-archive.mjs";
 import { duiyingExtensions } from "./extensions.mjs";
 
 const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -84,6 +91,45 @@ const TOOLS = [
       required: ["summary", "channel"],
     },
   },
+  {
+    name: "session_archive",
+    description: "会话归档（已有的 append-only JSONL）。action=append 追加消息；compress 把调用方写好的摘要切成当前视图，原文另存后仍可 search 找回（本工具不调用模型、不代写摘要，也不把原文送到外部接口）；search 做子串检索；view 读当前有效视图；read 回放原始事件；list 列出会话文件。默认写在语料根的 .duiying/sessions，不进 Markdown 记忆检索，也不代替 memory_ingest。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: [...SESSION_ACTIONS],
+          description: "append | compress | search | view | read | list",
+        },
+        session_id: { type: "string", description: "会话标识。append、compress、view、read 必填" },
+        messages: {
+          type: "array",
+          items: { type: "object" },
+          description: "append：本批消息，每条含 role 与 content",
+        },
+        summary: { type: "string", description: "compress：调用方已经写好的摘要。留空会失败，引擎不代写" },
+        range: {
+          type: "array",
+          items: { type: "object" },
+          description: "compress：被压缩的原文消息数组",
+        },
+        query: { type: "string", description: "search：子串，大小写不敏感" },
+        limit: { type: "number", description: "search：最多条数，默认 20，上限 100" },
+        meta: { type: "object", description: "可选附加信息（来源、压缩标记）" },
+        root: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选：语料根。未传 archive_root 时，归档目录是 <根>/.duiying/sessions",
+        },
+        archive_root: {
+          type: "string",
+          description: "可选：归档目录。缺省看 DUIYING_ARCHIVE（分号分隔），再缺省用语料根下的 .duiying/sessions。search 与 list 可扫多个；append、compress、view、read 只能有一个",
+        },
+      },
+      required: ["action"],
+    },
+  },
 ];
 
 function asList(v, splitRe = /[;；]/) {
@@ -103,6 +149,104 @@ function asLimit(v) {
   return Math.floor(n);
 }
 
+function sessionLimit(v) {
+  if (v === undefined || v === null || v === "") return 20;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 20;
+  return Math.min(100, Math.floor(n));
+}
+
+function messageText(content) {
+  return typeof content === "string" ? content : JSON.stringify(content);
+}
+
+function archiveRootsOf(args) {
+  const explicit = asList(args.archive_root);
+  if (explicit.length) return explicit;
+  const fromEnv = asList(process.env.DUIYING_ARCHIVE);
+  if (fromEnv.length) return fromEnv;
+  return rootsOf(args.root).map(root => defaultArchiveRoot(root));
+}
+
+const SINGLE_SESSION_ACTIONS = new Set(["append", "compress", "view", "read"]);
+
+function formatSessionResult(action, result) {
+  if (action === "append") {
+    return `✓ 已追加 ${result.appended} 条到会话 ${result.sessionId}\n${result.path}`;
+  }
+  if (action === "compress") {
+    return `✓ 已压缩 ${result.archivedCount} 条原文，摘要已成为当前视图头部。原文仍可 search / read 找回。\n摘要：${result.summaryEvent?.summary ?? ""}\n归档：${result.archivePath}`;
+  }
+  if (action === "view") {
+    const lines = [result.summary ? `摘要：${result.summary}` : "摘要：（无）", `有效消息 ${result.messages.length} 条`];
+    for (const m of result.messages) lines.push(`- ${m.role ?? ""}: ${messageText(m.content)}`);
+    return lines.join("\n");
+  }
+  if (action === "read") {
+    if (!result.events.length) return `会话 ${result.sessionId} 没有归档事件。`;
+    const lines = [`会话 ${result.sessionId} 共 ${result.events.length} 条事件`];
+    result.events.forEach((ev, i) => {
+      const msgs = (ev.messages ?? []).map(m => `${m.role ?? ""}: ${messageText(m.content)}`).join(" | ");
+      lines.push(`- #${i + 1} ${ev.kind ?? "append"} ${ev.at ?? ""}\n  ${msgs}`);
+    });
+    return lines.join("\n");
+  }
+  return result.text ?? "";
+}
+
+function runSessionArchive(args) {
+  const action = String(args.action ?? "").trim();
+  if (!SESSION_ACTIONS.includes(action)) {
+    return { isError: true, text: "session_archive: action 必须是 append、compress、search、view、read、list" };
+  }
+  const roots = archiveRootsOf(args);
+  if (SINGLE_SESSION_ACTIONS.has(action) && roots.length !== 1) {
+    return {
+      isError: true,
+      text: "session_archive: append、compress、view、read 需要唯一归档目录（传 archive_root，或只留一个语料根）",
+    };
+  }
+  const sessionId = String(args.session_id ?? args.sessionId ?? "").trim();
+  if (action === "search") {
+    const query = String(args.query ?? "").trim();
+    if (!query) return { isError: true, text: "query 不能为空" };
+    const limit = sessionLimit(args.limit);
+    const rows = [];
+    for (const root of roots) {
+      for (const hit of searchArchive(root, query, { limit })) {
+        rows.push({ root, ...hit });
+        if (rows.length >= limit) break;
+      }
+      if (rows.length >= limit) break;
+    }
+    if (!rows.length) return { text: "没有命中的会话归档。" };
+    let text = `命中 ${rows.length} 条`;
+    for (const hit of rows) {
+      text += `\n- ${hit.sessionId} @ ${hit.root}\n  ${hit.role ?? ""}: ${hit.content}`;
+    }
+    return { text };
+  }
+  if (action === "list") {
+    const rows = [];
+    for (const root of roots) {
+      for (const item of listSessions(root)) rows.push({ root, sessionId: item.sessionId });
+    }
+    if (!rows.length) return { text: "没有会话归档。" };
+    return {
+      text: `会话 ${rows.length} 个\n` + rows.map(row => `- ${row.sessionId} @ ${row.root}`).join("\n"),
+    };
+  }
+  const result = dispatchSession(action, {
+    archiveRoot: roots[0],
+    sessionId,
+    messages: args.messages,
+    summary: args.summary,
+    range: args.range,
+    meta: args.meta,
+  });
+  return { text: formatSessionResult(action, { ...result, sessionId: result.sessionId || sessionId }) };
+}
+
 function asBool(v, envName, fallback) {
   if (typeof v === "boolean") return v;
   if (v === 1 || v === "1" || v === "true") return true;
@@ -111,6 +255,7 @@ function asBool(v, envName, fallback) {
 }
 
 export async function callTool(name, args, hooks = {}) {
+  // hooks.nowMs 只给测试钉死检索时刻，不是 MCP 参数。
   const vectorSource = hooks.vectorSource === undefined
     ? duiyingExtensions.vectorCandidateSource
     : hooks.vectorSource;
@@ -150,6 +295,7 @@ export async function callTool(name, args, hooks = {}) {
       rerank: asBool(args.rerank, "DUIYING_RERANK", true),
       index: asBool(args.index, "DUIYING_INDEX", true),
       vector: vector || undefined,
+      nowMs: Number.isFinite(hooks.nowMs) ? hooks.nowMs : undefined,
     });
     if (r.gate && r.gate.allow === false) {
       return {
@@ -201,6 +347,13 @@ export async function callTool(name, args, hooks = {}) {
     }
     for (const w of r.warnings) text += `\n⚠️ ${w}`;
     return { text };
+  }
+  if (name === "session_archive") {
+    try {
+      return runSessionArchive(args);
+    } catch (error) {
+      return { isError: true, text: error.message };
+    }
   }
   return { isError: true, text: `未知工具: ${name}` };
 }

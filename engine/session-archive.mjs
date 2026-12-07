@@ -4,15 +4,31 @@
  * 配合已有智能体使用的构件：智能体的会话历史（压缩前原文）交由本模块归档。
  * 设计要点：
  * - append-only：每个 session 一个 JSONL 文件，一行一个事件（写入不覆盖、可回放）；
- * - 检索友好：归档的每条消息走既有索引/检索管线（ingest 落盘为记忆文件后自动可搜）；
- * - 压缩配合：智能体侧的上下文压缩（如 billion-context）把摘要留在会话里，
- *   压缩掉的原文交到这里归档——摘要管「当下够用」，归档管「日后可查」。
+ * - 检索只在这份 JSONL 上做子串匹配（searchArchive）。归档目录默认在语料根的
+ *   `.duiying/sessions`（与 scan 的索引目录同名，Markdown 扫描会跳过）。
+ *   本模块不调用 ingest，也不把原文写进记忆根；
+ * - 压缩配合：调用方把已经写好的摘要交进来，压缩掉的原文留在这里。
+ *   摘要管「当下够用」，归档管「日后可查」。本模块不调用模型，也不代写摘要。
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const SAFE = /[^A-Za-z0-9_\-\u4e00-\u9fff]+/g;
+
+/** 与 engine/scan.mjs 的 INDEX_DIR_NAME 一致。会话文件放在这个目录下，不进 Markdown 检索。 */
+export const ARCHIVE_DIR = ".duiying";
+export const SESSION_DIR = "sessions";
+
+/** MCP 与企业服务共用的动作。没有提炼、没有入库确认。 */
+export const SESSION_ACTIONS = Object.freeze([
+  "append", "compress", "search", "view", "read", "list",
+]);
+
+/** 语料根下的默认归档目录。 */
+export function defaultArchiveRoot(memoryRoot) {
+  return join(memoryRoot, ARCHIVE_DIR, SESSION_DIR);
+}
 
 /** 会话 id → 安全文件名。 */
 export function sessionFileId(sessionId) {
@@ -113,13 +129,18 @@ export function compressSession({ archiveRoot, sessionId, summary, range, meta }
   };
 }
 
-/** 会话的当前有效视图：摘要事件 + 未被压缩的消息。恢复 = 只读归档文件回放。 */
+/**
+ * 会话的当前有效视图：最近一次摘要，加上其后新追加的消息。
+ * 摘要事件把此前的消息切出视图（那些原文仍在 JSONL 里，search / read 找得回）。
+ * 压缩只是视图切换，不是删除。
+ */
 export function sessionView(archiveRoot, sessionId) {
   const events = readSession(archiveRoot, sessionId);
   const view = { summary: null, messages: [] };
   for (const ev of events) {
     if (ev.kind === "summary-event" && ev.summaryEvent) {
       view.summary = ev.summaryEvent.summary;
+      view.messages = [];
     } else if (Array.isArray(ev.messages)) {
       view.messages.push(...ev.messages);
     }
@@ -136,7 +157,7 @@ export function listSessions(archiveRoot) {
     .map(f => ({ file: f, sessionId: f.replace(/\.jsonl$/, "") }));
 }
 
-/** 在归档会话的消息里做全文匹配，返回 { sessionId, message } 命中列表（最多 limit 条）。 */
+/** 在归档会话的消息里做全文匹配，返回 { sessionId, at, role, content } 命中列表（最多 limit 条）。 */
 export function searchArchive(archiveRoot, needle, { limit = 20 } = {}) {
   const needleLower = String(needle ?? "").toLowerCase();
   if (!needleLower) return [];
@@ -153,4 +174,45 @@ export function searchArchive(archiveRoot, needle, { limit = 20 } = {}) {
     }
   }
   return out;
+}
+
+function plainMeta(meta) {
+  if (meta === undefined) return undefined;
+  if (meta === null || typeof meta !== "object" || Array.isArray(meta)) {
+    throw new Error("session-archive: meta 必须是对象");
+  }
+  return meta;
+}
+
+/**
+ * MCP 与企业服务共用的动作分发。只调用本文件的函数，不访问网络，不写 Markdown。
+ * archiveRoot 必填，避免缺省时扫到进程的当前目录。
+ */
+export function dispatchSession(action, opts = {}) {
+  const name = String(action ?? "");
+  if (!SESSION_ACTIONS.includes(name)) {
+    throw new Error("session-archive: action 必须是 append、compress、search、view、read、list");
+  }
+  if (!opts.archiveRoot || typeof opts.archiveRoot !== "string") {
+    throw new Error("session-archive: archiveRoot 必填");
+  }
+  if (name === "append" || name === "compress") {
+    opts = { ...opts, meta: plainMeta(opts.meta) };
+  }
+  if (name === "append") return { action: name, ...appendSession(opts) };
+  if (name === "compress") return { action: name, ...compressSession(opts) };
+  if (name === "search") {
+    const query = opts.query ?? opts.needle ?? "";
+    const limitOpt = Number.isFinite(opts.limit) ? { limit: opts.limit } : {};
+    return { action: name, hits: searchArchive(opts.archiveRoot, query, limitOpt) };
+  }
+  if (name === "view") {
+    if (!opts.sessionId) throw new Error("session-archive: sessionId 必填");
+    return { action: name, sessionId: opts.sessionId, ...sessionView(opts.archiveRoot, opts.sessionId) };
+  }
+  if (name === "read") {
+    if (!opts.sessionId) throw new Error("session-archive: sessionId 必填");
+    return { action: name, sessionId: opts.sessionId, events: readSession(opts.archiveRoot, opts.sessionId) };
+  }
+  return { action: name, sessions: listSessions(opts.archiveRoot) };
 }

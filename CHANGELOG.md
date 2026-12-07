@@ -5,6 +5,7 @@
 
 ## [Unreleased]
 
+- **会话归档接通 MCP 与企业检索服务**：已有的 `engine/session-archive.mjs` 可经 MCP 工具 `session_archive` 调用，`action` 为 `append` / `compress` / `search` / `view` / `read` / `list`。企业服务同一组动作走 `POST /api/session`，读写仍过现有分库权限；检索页没有新界面。摘要由调用方写好，引擎不代写，也不把原文送进 Markdown 记忆根或外部接口。归档默认在授权根的 `.duiying/sessions`。同一会话若先追加再压缩，有效视图只留摘要和其后的新消息，原文仍可检索。`npm test` 与 CI 的零依赖、MiniSearch 两条作业都会跑这些测试。版本号不变。
 - **MCP 可选向量候选**：`vectorCandidateSource` 接到已有的本地向量索引和 embedding 路径。某个授权根已有 `.duiying/vectors`，且本机另装了可选包并成功加载编码器时，`memory_surface` 把向量近邻并进词面候选；沉默、取代和门控仍然生效。缺索引、未装依赖、校验失败或嵌入失败时不报错，结果与纯词面一致。默认安装不新增依赖，仓库不附带模型权重。已有索引时，`memory_ingest` 和公司同步按内容哈希补差。`markdownConverter` 仍为 `null`，不转换 Word / PDF / WPS。这一版不接入 sqlite-vec。说明见 `docs/可选向量.md`。
 - **增量词法索引（可选）**：每个授权根一份 `.duiying/lexical.json`。可选包 `minisearch` 只做候选召回，沿用中文 bigram 与同义词表，不用它的英文词干，也不用它的分数做最终排序。时间先验、联想、沉默、取代、单字回退、词面重排和门控仍在原引擎。缺索引、索引损坏或未安装该包时走全量扫描。`--reindex` 建立或增量更新；`memory_ingest` 与公司同步在索引已存在时顺带更新。词法索引这一条本身不打开向量；向量行为见上一条。
 - **MCP 插件目录**：通用粘贴稿 `mcp/client.mcp.json`（`command` / `args` / `DUIYING_ROOTS` 占位符）。引擎随插件目录一起复制，不必用 Git，也没有安装程序。不绑定某一个前端。`DUIYING_HOOK_SYNC` 仍默认关。

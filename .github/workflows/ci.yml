@@ -66,10 +66,36 @@ jobs:
             for (const line of raw.trim().split('\n')) { const m = JSON.parse(line); msgs[m.id] = m; }
             if (msgs[1].result.serverInfo.name !== 'duiying-memory') throw new Error('serverInfo');
             const names = msgs[2].result.tools.map(t => t.name);
-            if (!names.includes('memory_surface') || !names.includes('memory_doctor') || !names.includes('memory_ingest')) throw new Error('tools: '+names);
+            if (!names.includes('memory_surface') || !names.includes('memory_doctor') || !names.includes('memory_ingest') || !names.includes('session_archive')) throw new Error('tools: '+names);
             if (!msgs[3].result.content[0].text.includes('除非对方问起')) throw new Error('hint text');
             console.log('MCP 协议 OK ·', names.join(', '));
           });"
+      - name: 会话归档（MCP 与企业服务，零依赖）
+        run: |
+          set -o pipefail
+          node --test tests/session-archive.test.mjs tests/mcp-session.test.mjs tests/enterprise-session.test.mjs | tee session-archive.log
+          node --input-type=module -e "
+          import fs from 'node:fs';
+          const t = fs.readFileSync('session-archive.log', 'utf8');
+          const mustRun = [
+            'compressSession: 先有消息再压缩时，有效视图只留摘要之后的新消息',
+            'MCP session_archive：追加、压缩、检索与视图可调用，且不代写摘要',
+            '归档目录不存在时检索为空，不抛错',
+            '词面检索钉死发生日和 now 时，同一分数重复出现',
+            '企业服务：分库权限下可归档可检索，越权库不可见',
+            '企业检索页没有会话归档界面，缺归档目录时检索为空',
+            '企业词面检索钉死发生日和 now 时与引擎分数一致',
+          ];
+          for (const name of mustRun) {
+            const line = t.split('\n').find(l => l.startsWith('ok ') && l.includes(name));
+            if (!line || line.includes('SKIP')) {
+              console.error('expected this test to run: ' + name);
+              console.error(line || '(no ok line)');
+              process.exit(1);
+            }
+          }
+          console.log('session archive tests ran');
+          "
 
   index:
     name: test (minisearch)
@@ -112,6 +138,32 @@ jobs:
             }
           }
           console.log('MiniSearch index tests ran (skipped 0)');
+          "
+      - name: 会话归档（MCP 与企业服务；不依赖 MiniSearch）
+        run: |
+          set -o pipefail
+          node --test tests/session-archive.test.mjs tests/mcp-session.test.mjs tests/enterprise-session.test.mjs | tee session-archive.log
+          node --input-type=module -e "
+          import fs from 'node:fs';
+          const t = fs.readFileSync('session-archive.log', 'utf8');
+          const mustRun = [
+            'compressSession: 先有消息再压缩时，有效视图只留摘要之后的新消息',
+            'MCP session_archive：追加、压缩、检索与视图可调用，且不代写摘要',
+            '归档目录不存在时检索为空，不抛错',
+            '词面检索钉死发生日和 now 时，同一分数重复出现',
+            '企业服务：分库权限下可归档可检索，越权库不可见',
+            '企业检索页没有会话归档界面，缺归档目录时检索为空',
+            '企业词面检索钉死发生日和 now 时与引擎分数一致',
+          ];
+          for (const name of mustRun) {
+            const line = t.split('\n').find(l => l.startsWith('ok ') && l.includes(name));
+            if (!line || line.includes('SKIP')) {
+              console.error('expected this test to run: ' + name);
+              console.error(line || '(no ok line)');
+              process.exit(1);
+            }
+          }
+          console.log('session archive tests ran');
           "
 
   session:
