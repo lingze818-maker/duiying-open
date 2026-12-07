@@ -368,3 +368,38 @@ test("说明与代码一致：给人看的说明不出现内部参数名，接�
   const log = read("CHANGELOG.md");
   assert.match(log.slice(0, log.indexOf("## [0.5.0-enterprise-preview]")), /只删|removal/);
 });
+
+test("多个库时：检索结果给出可直接使用的相对路径和所在的库，照着取就能处理另一个库里的那一条", async () => {
+  const a = scratch();
+  const b = scratch();
+  const rel = "ingest/zcode/2026-10-18-部署端口.md";
+  for (const dir of [a, b]) {
+    fs.mkdirSync(path.join(dir, "ingest", "zcode"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, rel),
+      `---\nchannel: zcode\ndate: 2026-10-18\n---\n\n# 部署端口定为 8000\n\n早期记录端口 8000，库 ${path.basename(dir)}。\n`,
+      "utf8",
+    );
+  }
+  const found = await callTool("memory_surface", { query: "部署端口", root: [a, b] });
+  const lines = found.text.split("\n");
+  const hitRows = lines.map((l, i) => ({ l, i })).filter(x => x.l.includes("部署端口定为 8000"));
+  assert.equal(hitRows.length, 2, "两个库各一条");
+  const fwd = dir => dir.split(path.sep).join("/");
+  // 每条给的路径是库内的相对路径，不是库目录拼出来的绝对路径；紧跟着的一行写它在哪个库
+  for (const { l, i } of hitRows) {
+    assert.match(l, new RegExp(`—— ${rel.replace(/[.]/g, "\\.")} \\(相关度`));
+    assert.equal(l.includes(a) || l.includes(b), false, "条目行里不该出现库目录");
+    assert.ok([`  库: ${fwd(a)}`, `  库: ${fwd(b)}`].includes(lines[i + 1]), `库行：${lines[i + 1]}`);
+  }
+  assert.deepEqual(hitRows.map(x => lines[x.i + 1]).sort(), [`  库: ${fwd(a)}`, `  库: ${fwd(b)}`].sort());
+
+  // 模型照着取：路径当 replaces，那一行的库当 root——处理乙库那条，甲库同名的那条不动
+  const target = hitRows.find(x => lines[x.i + 1] === `  库: ${fwd(b)}`);
+  const located = target.l.match(/—— (\S+) \(相关度/)[1];
+  const library = lines[target.i + 1].replace("  库: ", "");
+  const r = await callTool("memory_ingest", { root: [library], removal: true, replaces: located, purge: true });
+  assert.equal(r.isError, undefined, r.text);
+  assert.equal(fs.existsSync(path.join(b, rel)), false, "乙库那条被删除");
+  assert.ok(fs.existsSync(path.join(a, rel)), "甲库同名的另一条没动");
+});

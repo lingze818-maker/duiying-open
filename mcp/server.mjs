@@ -74,7 +74,7 @@ const TOOLS = [
   },
   {
     name: "memory_ingest",
-    description: "把一条记忆写进共享记忆库；也用来处理人指出写错或要删掉的旧条目。摘要由写入方负责（谁灌的谁写）；原文两种形态二选一：content 落盘灌库，或 source_path 路径标记（原文留原处，库只落薄条目）。channel=来源前端标识（如 zcode/codex/qq-bridge），event=内容事件标签（decision/meeting/insight…自由打）。写入后其他前端即可检索到。\n**人怎么说，就怎么做**（人不需要知道任何参数名，由你来填）：\n- 「这条写错了，改成……」→ correction: true，把正确内容写进 summary 与 content。写错的那条立刻不再被提起，文件留着备查。\n- 「改成……，旧的删掉」「把错误那条删掉」→ 同上，再加 purge: true：写错的那条被删除。\n- 「把这条删掉」「不要这条了」→ removal: true 加 purge: true，不用再写正确内容，也不要编一段。\n- 「先别删，留着」→ removal: true，不带 purge：这条不再被提起，文件保留。\n**目标是哪一条**：从 memory_surface（或同等检索结果）里找到人说的那一条，把它的相对路径原样填进 replaces；多个根时连 root 一起对上。不要让人提供路径或参数名。\n**必须停手、向人说明的情况**：没检索到、有几条都可能、人只是含混地提到（「看看这条」「这条好像有点问题」）、或只是你自己觉得可能错了——都不调用本工具，先问清楚。引擎不判断对错，也不代写摘要；没有人的明确表态，不进入覆写或删除。\n**双保险**：correction 与 replaces 都不给，仍是只追加。只给其中一个会拒绝，并且不改库；removal 与 replaces 同理。replaces 只接受同一语料根内已有的相对 .md，越界一律拒绝。",
+    description: "把一条记忆写进共享记忆库；也用来处理人指出写错或要删掉的旧条目。摘要由写入方负责（谁灌的谁写）；原文两种形态二选一：content 落盘灌库，或 source_path 路径标记（原文留原处，库只落薄条目）。channel=来源前端标识（如 zcode/codex/qq-bridge），event=内容事件标签（decision/meeting/insight…自由打）。写入后其他前端即可检索到。\n**人怎么说，就怎么做**（人不需要知道任何参数名，由你来填）：\n- 「这条写错了，改成……」→ correction: true，把正确内容写进 summary 与 content。写错的那条立刻不再被提起，文件留着备查。\n- 「改成……，旧的删掉」「把错误那条删掉」→ 同上，再加 purge: true：写错的那条被删除。\n- 「把这条删掉」「不要这条了」→ removal: true 加 purge: true，不用再写正确内容，也不要编一段。\n- 「先别删，留着」→ removal: true，不带 purge：这条不再被提起，文件保留。\n**目标是哪一条**：从 memory_surface（或同等检索结果）里找到人说的那一条，把它的相对路径原样填进 replaces；检索结果有多行「库:」时，把那一行的库填进 root。若别的检索结果给的是「库目录/相对路径」拼在一起的形式，取库目录之后的那一段当 replaces、库目录当 root。不要让人提供路径或参数名。\n**必须停手、向人说明的情况**：没检索到、有几条都可能、人只是含混地提到（「看看这条」「这条好像有点问题」）、或只是你自己觉得可能错了——都不调用本工具，先问清楚。引擎不判断对错，也不代写摘要；没有人的明确表态，不进入覆写或删除。\n**双保险**：correction 与 replaces 都不给，仍是只追加。只给其中一个会拒绝，并且不改库；removal 与 replaces 同理。replaces 只接受同一语料根内已有的相对 .md，越界一律拒绝。",
     inputSchema: {
       type: "object",
       properties: {
@@ -304,7 +304,10 @@ export async function callTool(name, args, hooks = {}) {
     }
     let text = `当前：${r.time.line}\n命中 ${r.total} 条（显示 ${r.results.length}）\n${r.hint}\n`;
     for (const x of r.results) {
-      text += `\n- [${x.date}] ${x.title} —— ${displayPath(x)} (相关度 ${x.score})`;
+      // 多个库时路径给库内的相对路径，另起一行写它在哪个库：模型拿路径当 replaces、拿那一行当 root，
+      // 不必从「库目录/相对路径」里自己减。单库时与原来一样。
+      text += `\n- [${x.date}] ${x.title} —— ${x.root ? x.path : displayPath(x)} (相关度 ${x.score})`;
+      if (x.root) text += `\n  库: ${x.root}`;
       if (x.links.length) text += `\n  关联: ${x.links.join(", ")}`;
       if (x.note) text += `\n  ${x.note}`;
       if (x.excerpt) text += `\n  摘录: ${x.excerpt}`;
