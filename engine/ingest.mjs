@@ -22,6 +22,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { refreshIndexIfPresent } from "./candidate-recall.mjs";
+import { RELATION_TYPES } from "./lib.mjs";
 
 /** POSIX 上 path.isAbsolute 不认 Windows 盘符，会把 D:/笔记.md 误判成相对路径。 */
 function isAbsolutePath(p) {
@@ -48,39 +49,65 @@ function slugify(s, max = 24) {
 /** 改错或只撤时，从旧条目 frontmatter 里撤掉或改写的键。 */
 const CORRECTION_KEYS = new Set(["suppress", "suppress_when", "superseded_by", "corrected_at"]);
 
+/** 条目性质（规格 2.2）。truth 不在其中：真值只放在真值根，不经写入接口进运行库。 */
+const ENTRY_KINDS = new Set(["memory", "product", "knowledge"]);
+
+/**
+ * 目标路径是谁，报错就照谁说。参数名放括号里给接入方看，人只看前半句。
+ * replaces 是改错或删除的那条旧条目；relation_target 是同物关系指向的那条，不一定是「旧」的。
+ */
+const TARGET_WORDS = {
+  replaces: {
+    field: "目标（replaces）",
+    missing: "这条旧条目",
+    hint: "请从检索结果里重新取那条的路径；还是找不到，就向人确认是哪一条。",
+    untouched: "这次什么也没动",
+    empty: "没说是哪一条：要改错或删除，得指出目标条目（replaces 不能为空）。这次什么也没动",
+  },
+  relation_target: {
+    field: "关系目标（relation_target）",
+    missing: "关系指向的那条",
+    hint: "关系两端都得是库里已有的条目——先写另一条，再来声明关系。",
+    untouched: "这次什么也没写",
+    empty: "没说是哪一条：关系要指向同库里已有的那条条目（relation_target 不能为空）。这次什么也没写",
+  },
+};
+
 /**
  * 目标条目在语料根内的相对路径校验：必须是相对 .md，不许越出根、不进索引目录。
  * 报错先说人听得懂的原因，参数名放在括号里给接入方看。
  */
-function withinRootRel(root, p) {
+function withinRootRel(root, p, as = "replaces") {
+  const w = TARGET_WORDS[as];
   const raw = String(p ?? "").replace(/\\/g, "/").trim();
-  if (!raw) return { error: "没说是哪一条：要改错或删除，得指出目标条目（replaces 不能为空）。这次什么也没动" };
+  if (!raw) return { error: w.empty };
   if (isAbsolutePath(raw)) {
-    return { error: "找不到这条旧条目：目标（replaces）要填它在记忆库里的相对路径，不接受绝对路径——从检索结果里原样取那条的路径即可。这次什么也没动" };
+    return { error: `找不到${w.missing}：${w.field}要填它在记忆库里的相对路径，不接受绝对路径——从检索结果里原样取那条的路径即可。${w.untouched}` };
   }
   if (!raw.toLowerCase().endsWith(".md")) {
-    return { error: "这个目标不是一条记忆：目标（replaces）必须指向一篇 .md 条目。这次什么也没动" };
+    return { error: `这个目标不是一条记忆：${w.field}必须指向一篇 .md 条目。${w.untouched}` };
   }
   const parts = raw.split("/");
   if (parts.some(seg => !seg || seg === "." || seg === "..")) {
-    return { error: `这个路径写法不对：目标（replaces）里不能有空的、. 或 .. 这样的路径段。这次什么也没动` };
+    return { error: `这个路径写法不对：${w.field}里不能有空的、. 或 .. 这样的路径段。${w.untouched}` };
   }
   if (parts.some(seg => seg === ".duiying" || seg === "node_modules" || seg === ".git")) {
-    return { error: "这个目标不是一条记忆：目标（replaces）指的是索引或依赖目录里的文件。这次什么也没动" };
+    return { error: `这个目标不是一条记忆：${w.field}指的是索引或依赖目录里的文件。${w.untouched}` };
   }
   const rootAbs = path.resolve(root);
   const abs = path.resolve(rootAbs, ...parts);
   const rel = path.relative(rootAbs, abs).split(path.sep).join("/");
-  if (rel !== raw) return { error: "这条不在当前记忆库里：目标（replaces）不能越出语料根。别的库里的条目要换对应的根再操作。这次什么也没动" };
+  if (rel !== raw) return { error: `这条不在当前记忆库里：${w.field}不能越出语料根。别的库里的条目要换对应的根再操作。${w.untouched}` };
   return { rel, abs };
 }
 
 /** 目标条目必须已经存在于这个根里；不存在时提示回到检索结果重新取路径。 */
-function existingEntry(checked) {
+function existingEntry(checked, as = "replaces") {
   let stat = null;
   try { stat = fs.statSync(checked.abs); } catch { /* 下面统一报 */ }
   if (!stat || !stat.isFile()) {
-    return { error: `没找到这条旧条目：${checked.rel} 不存在。请从检索结果里重新取那条的路径；还是找不到，就向人确认是哪一条。这次什么也没动` };
+    const w = TARGET_WORDS[as];
+    return { error: `没找到${w.missing}：${checked.rel} 不存在。${w.hint}${w.untouched}` };
   }
   return null;
 }
@@ -202,6 +229,36 @@ export function ingest(p) {
   if (!content && !sourcePath) return { error: "content 与 source_path 至少给一个（落盘灌库或路径标记）" };
   if (content && sourcePath) return { error: "content 与 source_path 二选一，不混用" };
 
+  // 条目性质与同物关系（规格 2.2）：受控取值；关系目标必须是同根内已有的 .md。
+  // truth 只放在真值根，不经这里写——那是评测数据，不能从写入接口进运行库。
+  let entryKind = String(p.entry_kind ?? "").trim().toLowerCase();
+  if (entryKind && !ENTRY_KINDS.has(entryKind)) {
+    return { error: `entry_kind 只能是 ${[...ENTRY_KINDS].join(" / ")}；truth 只能放在真值根，不能经写入接口进运行库` };
+  }
+  const relationType = String(p.relation_type ?? "").trim().toLowerCase();
+  const relationTargetRaw = String(p.relation_target ?? "").trim();
+  if (relationType && !RELATION_TYPES.has(relationType)) {
+    return { error: `relation_type 不认识：${relationType}（受控取值：${[...RELATION_TYPES].join(" / ")}）` };
+  }
+  if (!relationType && relationTargetRaw) {
+    return { error: "给了关系目标（relation_target）却没给关系类型（relation_type）：一条关系要有类型" };
+  }
+  let relationTarget = null;
+  if (relationType) {
+    // 关系只写在知识条目上；没写性质时缺省就是 knowledge。
+    if (entryKind && entryKind !== "knowledge") {
+      return { error: `同物关系只写在知识条目上：带了关系（relation_type）时 entry_kind 只能是 knowledge，或者不写。这次什么也没写` };
+    }
+    if (!relationTargetRaw) return { error: "关系要有目标：relation_target 不能为空" };
+    // 报错按「关系目标」说，不借用改错删除那套「replaces / 旧条目」的说法。
+    const checked = withinRootRel(root, relationTargetRaw, "relation_target");
+    if (checked.error) return { error: checked.error };
+    const missing = existingEntry(checked, "relation_target");
+    if (missing) return { error: missing.error };
+    relationTarget = checked.rel;
+    if (!entryKind) entryKind = "knowledge";
+  }
+
   // 勘误必须同时给出 correction 与 replaces（同根相对 .md）。
   // 两个都不给仍只追加。只给其中一个会拒绝，并且不改库。引擎不判断对错，也不代写摘要。
   const replaces = String(p.replaces ?? "").trim();
@@ -243,6 +300,11 @@ export function ingest(p) {
   if (flatSummary.length > 40) warnings.push(`标题超 40 字已截断（完整摘要保留在正文）——路标式注入建议短摘要`);
 
   const lines = ["---", `channel: ${channel}`, `ingested_at: ${stamp}`];
+  if (entryKind) lines.push(`entry_kind: ${entryKind}`);
+  if (relationType) {
+    lines.push(`relation_type: ${relationType}`);
+    lines.push(`relation_target: ${relationTarget}`);
+  }
   if (p.event) lines.push(`event: ${safeSegment(p.event, 40).replace(/-/g, "_")}`);
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
   if (oldEntry) lines.push(`corrects: ${oldEntry.rel}`);
