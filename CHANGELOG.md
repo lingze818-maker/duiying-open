@@ -5,12 +5,24 @@
 
 ## [Unreleased]
 
-- **会话归档接通 MCP 与企业检索服务**：已有的 `engine/session-archive.mjs` 可经 MCP 工具 `session_archive` 调用，`action` 为 `append` / `compress` / `search` / `view` / `read` / `list`。企业服务同一组动作走 `POST /api/session`，读写仍过现有分库权限；检索页没有新界面。摘要由调用方写好，引擎不代写，也不把原文送进 Markdown 记忆根或外部接口。归档默认在授权根的 `.duiying/sessions`。同一会话若先追加再压缩，有效视图只留摘要和其后的新消息，原文仍可检索。`npm test` 与 CI 的零依赖、MiniSearch 两条作业都会跑这些测试。版本号不变。
-- **MCP 可选向量候选**：`vectorCandidateSource` 接到已有的本地向量索引和 embedding 路径。某个授权根已有 `.duiying/vectors`，且本机另装了可选包并成功加载编码器时，`memory_surface` 把向量近邻并进词面候选；沉默、取代和门控仍然生效。缺索引、未装依赖、校验失败或嵌入失败时不报错，结果与纯词面一致。默认安装不新增依赖，仓库不附带模型权重。已有索引时，`memory_ingest` 和公司同步按内容哈希补差。`markdownConverter` 仍为 `null`，不转换 Word / PDF / WPS。这一版不接入 sqlite-vec。说明见 `docs/可选向量.md`。
-- **增量词法索引（可选）**：每个授权根一份 `.duiying/lexical.json`。可选包 `minisearch` 只做候选召回，沿用中文 bigram 与同义词表，不用它的英文词干，也不用它的分数做最终排序。时间先验、联想、沉默、取代、单字回退、词面重排和门控仍在原引擎。缺索引、索引损坏或未安装该包时走全量扫描。`--reindex` 建立或增量更新；`memory_ingest` 与公司同步在索引已存在时顺带更新。词法索引这一条本身不打开向量；向量行为见上一条。
+这里只留尚未合入 main 的变更。
+
+## [0.5.0-enterprise-preview]
+
+`package.json` 为 `0.5.0-enterprise-preview`。这个预览号尚未另打新标签，本节不写发布日期。下面是 0.4.0 标签之后已经合入 main 的变更。CLI 文本引擎行、JSON 字段 `engine`（`duiying-open/0.5.0-enterprise-preview`）与 MCP `serverInfo.version` 仍从 `package.json` 读取。
+
+- **勘误覆写**：`memory_ingest` 只有同时给出 `correction: true` 和 `replaces`（同一语料根内的相对 `.md`）才覆写。两个都不给，仍是只追加。只给其中一个会拒绝，并且不改库。可选 `purge: true` 才删除旧文件；默认把旧条目放进沉默（`suppress: true`，并写上 `no_index`、`superseded_by`、`corrected_at`），文件留着。新条目带 `corrects`。引擎不判断对错，也不代写摘要。该根已有词法或向量索引时，同一次写入里更新。CLI 为 `node engine/ingest.mjs --correction --replaces <相对路径>`，要删除再加 `--purge`。
+- **会话层**：`session/` 是单独的 Python 服务，已经在默认分支上。它做长对话的机械兜底和模型驱动压缩（状态感知 C1–C7），检索调用本仓库的 `engine/surface.mjs`，不另带一份引擎。人格档案、真实对话、即时通讯、改文件和跑命令都不在默认打开的路径上。样本是虚构的。测试在 `session/` 里用 pytest，不进 `npm test`。用法见 `session/docs/enterprise-quickstart.md`。
+- **会话归档接通 MCP 与企业检索服务**：已有的 `engine/session-archive.mjs` 可经 MCP 工具 `session_archive` 调用，`action` 为 `append` / `compress` / `search` / `view` / `read` / `list`。企业服务同一组动作走 `POST /api/session`，读写仍过现有分库权限；检索页没有新界面。摘要由调用方写好，引擎不代写，也不把原文送进 Markdown 记忆根或外部接口。归档默认在授权根的 `.duiying/sessions`。同一会话若先追加再压缩，有效视图只留摘要和其后的新消息，原文仍可检索。`npm test` 与 CI 的零依赖、MiniSearch 两条作业都会跑这些测试。
+- **可选导入**：`engine/importer.mjs` 与 `scripts/import-docs.mjs`。`.md` / `.markdown` / `.txt` 直接导入。`.docx` 需要本机另装 `mammoth`，`.xlsx` / `.xls` 需要另装 `xlsx`；这两个包不在 `package.json` 的依赖里，未安装则跳过该文件并记录原因。PDF 与 WPS 仍未实现，扫描不会收入。这与目录适配器的 `markdownConverter`（仍为 `null`）是两条路。
+- **分库权限、审计与企业检索服务**：`engine/authz.mjs` 在检索前把身份收成授权根，未授权的库不进检索。`engine/audit.mjs` 记谁、何时、检索词，不记命中正文。`server/enterprise.mjs` 是本机 HTTP 检索页（默认端口 8766）。`deploy/install.bat` 与 `docs/安装手册.md` 是内网安装说明。
+- **MCP 可选向量候选**：`vectorCandidateSource` 接到已有的本地向量索引和 embedding 路径。某个授权根已有 `.duiying/vectors`，且本机另装了可选包并成功加载编码器时，`memory_surface` 把向量近邻并进词面候选；沉默、取代和门控仍然生效。缺索引、未装依赖、校验失败或嵌入失败时不报错，结果与纯词面一致。默认安装不新增依赖，仓库不附带模型权重。已有索引时，`memory_ingest` 和公司同步按内容哈希补差。`markdownConverter` 仍为 `null`，目录同步不转换源文件。PDF 与 WPS 仍未实现。Word 与 Excel 的可选导入见上面的导入器一条。这一版不接入 sqlite-vec。说明见 `docs/可选向量.md`。
+- **本地向量库与可选嵌入**：`engine/vector-store.mjs` 用每个索引目录里的 `vectors.bin` 与 `vectors.meta.json` 做暴力余弦。嵌入走可选的 `@huggingface/transformers`，不写进默认依赖。`search()` 有向量候选时与词面融合；依赖、索引或模型不可用时结果与纯词面一致。
+- **增量词法索引（可选）**：每个授权根一份 `.duiying/lexical.json`。可选包 `minisearch` 只做候选召回，沿用中文 bigram 与同义词表，不用它的英文词干，也不用它的分数做最终排序。时间先验、联想、沉默、取代、单字回退、词面重排和门控仍在原引擎。缺索引、索引损坏或未安装该包时走全量扫描。`--reindex` 建立或增量更新；`memory_ingest` 与公司同步在索引已存在时顺带更新。词法索引这一条本身不打开向量；向量行为见上面的 MCP 可选向量一条。
+- **企业冻结集**：`evals/frozen/2026-11-23/`，夹具是虚构的。词面基线写在该目录的说明里。其中语义两条在没配向量时允许零召回。
 - **MCP 插件目录**：通用粘贴稿 `mcp/client.mcp.json`（`command` / `args` / `DUIYING_ROOTS` 占位符）。引擎随插件目录一起复制，不必用 Git，也没有安装程序。不绑定某一个前端。`DUIYING_HOOK_SYNC` 仍默认关。
-- **本机目录适配器** `directory`：沿用 `list` / `fetch` / `toNote` / `sync`，把一个本地目录里已经是 Markdown 的文件增量拉进授权根，不改、不删源文件。同步失败不挡住上浮。`markdownConverter` 保持 `null`，不转换 Word / PDF / WPS。
-- **人读文档**：`docs/边界说明.md`、`docs/使用说明.md`、`docs/操作手册.md`。
+- **本机目录适配器** `directory`：沿用 `list` / `fetch` / `toNote` / `sync`，把一个本地目录里已经是 Markdown 的文件增量拉进授权根，不改、不删源文件。同步失败不挡住上浮。`markdownConverter` 保持 `null`，非 Markdown 跳过。PDF 与 WPS 仍未实现。Word 与 Excel 不走这里。
+- **人读文档**：`docs/边界说明.md`、`docs/使用说明.md`、`docs/操作手册.md`，以及接入契约、安装手册、两份 README。说明按现行代码把目录同步和可选的 Word/Excel 导入分成两条路，并写上勘误覆写。PDF 与 WPS 仍未实现。
 - **验收跑法**：`scripts/acceptance-dry-run.mjs` 对一份本地题单记录命中文件或「没有命中」。题库不进仓库。Layer 1 仍可替换。未配置向量时，向量候选为空，检索与词面一致。
 
 ## [0.4.0] — 2026-11-22

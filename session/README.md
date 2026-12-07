@@ -6,7 +6,7 @@
 
 ## 运行
 
-从克隆到跑通一次检索的完整步骤见 [`docs/enterprise-quickstart.md`](docs/enterprise-quickstart.md)。`session/` 还在未合并的拉取请求上时，克隆后要先检出那条分支；合入默认分支之后就不用了，说明里写了两种情况。
+从克隆到跑通一次检索的完整步骤见 [`docs/enterprise-quickstart.md`](docs/enterprise-quickstart.md)。`session/` 已经在默认分支上，克隆之后不用再检出别的分支。
 
 需要 Python 3.10+ 和 Node 18+（检索打开时才调用 Node）。
 

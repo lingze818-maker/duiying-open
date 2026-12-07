@@ -12,25 +12,12 @@
 
 ## 1. 克隆
 
-`session/` 在合入默认分支之前，只在拉取请求 #31 的分支上。
-
-未合入前，克隆之后要先检出这条分支：
+`session/` 已经在默认分支上。克隆这个仓库即可。
 
 ```bash
 git clone https://github.com/lingze818-maker/duiying-open.git
 cd duiying-open
-git fetch origin cursor/session-layer-a4a8
-git checkout cursor/session-layer-a4a8
 ```
-
-也可以把该拉取请求的头取下来再检出，不必叫这个分支名：
-
-```bash
-git fetch origin pull/31/head:pr-31
-git checkout pr-31
-```
-
-合入 `main` 之后不要再做上面的检出。那时克隆默认分支就已经包含 `session/`。
 
 ## 2. 安装会话层
 
