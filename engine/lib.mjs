@@ -288,6 +288,36 @@ export function isSuppressed(fm, query = []) {
 }
 
 /**
+ * 同物关系八类（规格 2.2）。受控取值：
+ * exact 完全同物 / recode 新旧编码 / temp_to_formal 临时代码转正 /
+ * pack_diff 包装差异（调用方确认单位可等价换算才计入同物） /
+ * variant_config 同型号不同配置 / business_alt 业务可替代 /
+ * wrong 错误关系 / obsolete 已失效。
+ */
+export const RELATION_TYPES = new Set([
+  "exact", "recode", "temp_to_formal", "pack_diff",
+  "variant_config", "business_alt", "wrong", "obsolete",
+]);
+
+/** 读一条条目的关系声明。没写 relation_type 时返回 null。 */
+export function relationOf(fm) {
+  const f = fm || new Map();
+  const type = String(f.get("relation_type") ?? "").trim().toLowerCase();
+  if (!type) return null;
+  return {
+    type,
+    target: String(f.get("relation_target") ?? "").trim(),
+    valid: RELATION_TYPES.has(type),
+  };
+}
+
+/** 错误关系与已失效关系：不得参与召回、排序或判分。 */
+export function isInactiveRelation(fm) {
+  const r = relationOf(fm);
+  return !!r && r.valid && (r.type === "wrong" || r.type === "obsolete");
+}
+
+/**
  * 不进索引标记。人确认写错、或要求只撤下的旧条目用 no_index: true（由 ingest 写上）：文件留着追溯，
  * 词面/向量索引都不收它，后续重建索引时也不会被重新收进去。与 suppress 的区别：suppress 是
  * 「检索面剔除、索引里可以留」，no_index 是「连索引都不进」。
@@ -310,6 +340,7 @@ export function applyMemoryState(docs, opts = {}) {
   for (const d of docs) {
     const fm = d.fm || new Map();
     if (isSuppressed(fm, query)) continue;
+    if (isInactiveRelation(fm)) continue; // 错误关系与已失效关系不上检索面
     // ⑥ 取代标记：降权 ×0.5，不消失，附注指向取代者。坏链是否展示由调用方按语料核对。
     const sup = fm.get("superseded_by");
     if (typeof sup === "string" && sup) {

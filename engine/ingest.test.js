@@ -404,3 +404,64 @@ test("报错说人话：先说库怎么样，参数名只作细节", () => {
   assert.ok(fs.readFileSync(path.join(root, oldRel), "utf8").includes("结论 A。"), "旧条目没动");
 });
 
+// ---- 同物关系八类与条目性质（规格 2.2）----
+
+const RELATION_TYPES = ["exact", "recode", "temp_to_formal", "pack_diff", "variant_config", "business_alt", "wrong", "obsolete"];
+
+test("关系: 八类受控取值都能写入，frontmatter 带类型与目标，缺省条目性质为 knowledge", () => {
+  const root = tmpRoot();
+  const base = ingest({ root, channel: "zcode", summary: "甲牌 型号A", content: "商品条目。" });
+  const targetRel = relOf(root, base.file);
+  for (const type of RELATION_TYPES) {
+    const r = ingest({
+      root, channel: "zcode", summary: `${type} 关系`, content: `关系说明 ${type}。`,
+      relation_type: type, relation_target: targetRel,
+    });
+    assert.ok(r.file, `${type}: ${r.error}`);
+    const md = fs.readFileSync(r.file, "utf8");
+    assert.match(md, new RegExp(`relation_type: ${type}`));
+    assert.match(md, new RegExp(`relation_target: ${targetRel.replace(/[.]/g, "\\.")}`));
+    assert.match(md, /entry_kind: knowledge/);
+  }
+});
+
+test("关系: 非法类型、缺目标、目标不存在、越界都拒绝且不改库", () => {
+  const root = tmpRoot();
+  const base = ingest({ root, channel: "zcode", summary: "甲牌 型号A", content: "商品条目。" });
+  const targetRel = relOf(root, base.file);
+  const before = fs.readdirSync(path.dirname(base.file)).sort();
+  const bad = [
+    [{ relation_type: "same", relation_target: targetRel }, /relation_type 不认识/],
+    [{ relation_type: "exact" }, /relation_target 不能为空/],
+    [{ relation_target: targetRel }, /关系类型/],
+    [{ relation_type: "exact", relation_target: "ingest/zcode/不存在.md" }, /没找到/],
+    [{ relation_type: "exact", relation_target: "../outside.md" }, /路径|越出|不存在/],
+    [{ entry_kind: "truth" }, /truth 只能放在真值根/],
+  ];
+  for (const [extra, pattern] of bad) {
+    const r = ingest({ root, channel: "zcode", summary: "关系", content: "说明。", ...extra });
+    assert.ok(r.error, JSON.stringify(extra));
+    assert.match(r.error, pattern);
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(base.file)).sort(), before, "拒绝时不应写入任何东西");
+});
+
+test("关系: wrong / obsolete 不上检索面，其余类型照常可检索", () => {
+  const root = tmpRoot();
+  const base = ingest({ root, channel: "zcode", summary: "甲牌 型号A", content: "商品条目。" });
+  const targetRel = relOf(root, base.file);
+  const mk = (type, word) => ingest({
+    root, channel: "zcode", summary: `${word} 关系`, content: `${word} 的说明。`,
+    relation_type: type, relation_target: targetRel,
+  });
+  const wrong = mk("wrong", "错误关系词");
+  const obsolete = mk("obsolete", "失效关系词");
+  const exact = mk("exact", "完全同物词");
+  const ids = [wrong, obsolete, exact].map(r => relOf(root, r.file));
+  const found = search({ roots: [root], keywords: ["关系词"], limit: 10 }).results.map(x => x.path);
+  assert.equal(found.includes(ids[0]), false, "错误关系不该出现");
+  assert.equal(found.includes(ids[1]), false, "已失效关系不该出现");
+  assert.ok(found.includes(ids[2]), "完全同物关系照常可检索");
+});
+
+

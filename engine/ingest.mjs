@@ -22,6 +22,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { refreshIndexIfPresent } from "./candidate-recall.mjs";
+import { RELATION_TYPES } from "./lib.mjs";
 
 /** POSIX 上 path.isAbsolute 不认 Windows 盘符，会把 D:/笔记.md 误判成相对路径。 */
 function isAbsolutePath(p) {
@@ -202,6 +203,32 @@ export function ingest(p) {
   if (!content && !sourcePath) return { error: "content 与 source_path 至少给一个（落盘灌库或路径标记）" };
   if (content && sourcePath) return { error: "content 与 source_path 二选一，不混用" };
 
+  // 条目性质与同物关系（规格 2.2）：受控取值；关系目标必须是同根内已有的 .md。
+  // truth 只放在真值根，不经这里写——那是评测数据，不能从写入接口进运行库。
+  const ENTRY_KINDS = new Set(["memory", "product", "knowledge"]);
+  let entryKind = String(p.entry_kind ?? "").trim().toLowerCase();
+  if (entryKind && !ENTRY_KINDS.has(entryKind)) {
+    return { error: `entry_kind 只能是 ${[...ENTRY_KINDS].join(" / ")}；truth 只能放在真值根，不能经写入接口进运行库` };
+  }
+  const relationType = String(p.relation_type ?? "").trim().toLowerCase();
+  const relationTargetRaw = String(p.relation_target ?? "").trim();
+  if (relationType && !RELATION_TYPES.has(relationType)) {
+    return { error: `relation_type 不认识：${relationType}（受控取值：${[...RELATION_TYPES].join(" / ")}）` };
+  }
+  if (!relationType && relationTargetRaw) {
+    return { error: "给了关系目标（relation_target）却没给关系类型（relation_type）：一条关系要有类型" };
+  }
+  let relationTarget = null;
+  if (relationType) {
+    if (!relationTargetRaw) return { error: "关系要有目标：relation_target 不能为空" };
+    const checked = withinRootRel(root, relationTargetRaw);
+    if (checked.error) return { error: checked.error };
+    const missing = existingEntry(checked);
+    if (missing) return { error: missing.error };
+    relationTarget = checked.rel;
+    if (!entryKind) entryKind = "knowledge";
+  }
+
   // 勘误必须同时给出 correction 与 replaces（同根相对 .md）。
   // 两个都不给仍只追加。只给其中一个会拒绝，并且不改库。引擎不判断对错，也不代写摘要。
   const replaces = String(p.replaces ?? "").trim();
@@ -243,6 +270,11 @@ export function ingest(p) {
   if (flatSummary.length > 40) warnings.push(`标题超 40 字已截断（完整摘要保留在正文）——路标式注入建议短摘要`);
 
   const lines = ["---", `channel: ${channel}`, `ingested_at: ${stamp}`];
+  if (entryKind) lines.push(`entry_kind: ${entryKind}`);
+  if (relationType) {
+    lines.push(`relation_type: ${relationType}`);
+    lines.push(`relation_target: ${relationTarget}`);
+  }
   if (p.event) lines.push(`event: ${safeSegment(p.event, 40).replace(/-/g, "_")}`);
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
   if (oldEntry) lines.push(`corrects: ${oldEntry.rel}`);
