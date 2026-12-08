@@ -296,7 +296,8 @@ function diffReason(row) {
   return "未进池";
 }
 
-function pct(hit, total) {
+/** 百分比，保留一位；分母为 0 时给破折号。周报也用它——同一个口径，不另算。 */
+export function pct(hit, total) {
   if (!total) return "—";
   return `${(hit / total * 100).toFixed(1)}%`;
 }
@@ -310,6 +311,15 @@ function cell(value) {
 /** 前五名里写名次，否则记未中（排丢的具体名次看 diff_reason 与原始行数据）。 */
 function rankCell(hit, rank) {
   return hit ? (rank === 1 ? "Top1" : `Top${rank}`) : "未中";
+}
+
+/** 逐例差异表的表格行（含表头）。周报直接用这份——同一批数据只有一张表。 */
+export function renderDiffTable(result) {
+  return [
+    "| 用例 | 输入 | 状态 | Top5 | 真值 | 编码 | 同物 | 业务替代 | 差异原因 |",
+    "|---|---|---|---|---|---|---|---|---|",
+    ...result.rows.map(r => `| ${cell(r.case_id)} | ${cell(r.input)} | ${cell(r.state)} | ${cell(r.candidates.join(" / "))} | ${cell(r.truth_code)} | ${rankCell(r.code_hit_top5, r.code_rank)} | ${rankCell(r.same_item_hit_top5, r.same_item_rank)} | ${rankCell(r.business_alt_hit_top5, r.business_alt_rank)} | ${cell(r.diff_reason)} |`),
+  ];
 }
 
 /** 评测报告 markdown：版本、指标、四态、逐例差异。 */
@@ -340,9 +350,7 @@ export function renderReport(result) {
     "",
     "排名在完整候选里算，表里只展示前五个候选。差异原因一栏：编码命中的行记「—」，其余写没中的原因，被剔除的行写剔除原因。",
     "",
-    "| 用例 | 输入 | 状态 | Top5 | 真值 | 编码 | 同物 | 业务替代 | 差异原因 |",
-    "|---|---|---|---|---|---|---|---|---|",
-    ...result.rows.map(r => `| ${cell(r.case_id)} | ${cell(r.input)} | ${cell(r.state)} | ${cell(r.candidates.join(" / "))} | ${cell(r.truth_code)} | ${rankCell(r.code_hit_top5, r.code_rank)} | ${rankCell(r.same_item_hit_top5, r.same_item_rank)} | ${rankCell(r.business_alt_hit_top5, r.business_alt_rank)} | ${cell(r.diff_reason)} |`),
+    ...renderDiffTable(result),
     "",
   ];
   if (result.orphan_runs.length) lines.push(`> 有 ${result.orphan_runs.length} 条跑批没有对应真值，已忽略。`, "");
