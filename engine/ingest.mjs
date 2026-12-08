@@ -16,13 +16,17 @@
  * 它不需要正确内容——人只说「这条删掉」时，不该为了过校验去编一篇。
  * 默认把旧条目放进沉默，purge 为 true 才物理删除。
  *
+ * 审核（review）是第三种：人明确说「这条可以了／这条否掉／先别用」，只改知识条目的
+ * review_status 与审核痕（谁、何时），不写新条目、不改正文。非 approved 的条目不进索引、
+ * 也不参与生产检索——草稿等审核通过才生效。回滚＝写一条新的取代旧的，并把旧的标为已作废。
+ *
  * 写入位置：<root>/ingest/<channel>/<YYYY-MM-DD>-<slug>.md
  * frontmatter 兼容引擎的零依赖 YAML 子集（key: value）。
  */
 import fs from "node:fs";
 import path from "node:path";
 import { refreshIndexIfPresent } from "./candidate-recall.mjs";
-import { RELATION_TYPES } from "./lib.mjs";
+import { RELATION_TYPES, REVIEW_STATUSES, reviewStatusOf, canTransitionReview, parseFrontmatter } from "./lib.mjs";
 
 /** POSIX 上 path.isAbsolute 不认 Windows 盘符，会把 D:/笔记.md 误判成相对路径。 */
 function isAbsolutePath(p) {
@@ -70,6 +74,13 @@ const TARGET_WORDS = {
     hint: "关系两端都得是库里已有的条目——先写另一条，再来声明关系。",
     untouched: "这次什么也没写",
     empty: "没说是哪一条：关系要指向同库里已有的那条条目（relation_target 不能为空）。这次什么也没写",
+  },
+  review_target: {
+    field: "审核目标（replaces）",
+    missing: "要审的那条",
+    hint: "请从检索结果里重新取那条的路径。",
+    untouched: "这次什么也没动",
+    empty: "没说是哪一条：审核要说清审的是哪条条目（replaces 不能为空）。这次什么也没动",
   },
 };
 
@@ -180,6 +191,105 @@ function removeEntry(root, replaces, { purge, ingested_at }) {
 }
 
 /**
+ * 改几个 frontmatter 键：已有的同名键整行替换，缺的追加到头部末尾；drop 列的键连其下的列表项一并删掉。
+ * 头部不存在或未闭合时补一份新的，正文原样。其余字节不动。
+ */
+function setFrontmatterKeys(content, entries, { drop = [] } = {}) {
+  const add = entries.map(([k, v]) => `${k}: ${v}`);
+  const dropSet = new Set(drop.map(k => k.toLowerCase()));
+  const want = new Map(entries.map(([k, v]) => [k.toLowerCase(), v]));
+  if (!content.startsWith("---\n")) {
+    return ["---", ...add, "---", "", content.replace(/^\uFEFF/, "")].join("\n");
+  }
+  const end = content.indexOf("\n---", 4);
+  if (end < 0) return ["---", ...add, "---", "", content].join("\n");
+  const head = content.slice(4, end).split("\n");
+  const kept = [];
+  const written = new Set();
+  let droppingList = false;
+  for (const line of head) {
+    const m = line.match(/^([A-Za-z0-9_\-]+)\s*:/);
+    if (m) {
+      const key = m[1].toLowerCase();
+      if (dropSet.has(key)) { droppingList = true; continue; }
+      if (want.has(key)) {
+        kept.push(`${m[1]}: ${want.get(key)}`);
+        written.add(key);
+        droppingList = false;
+        continue;
+      }
+      droppingList = false;
+    } else if (droppingList && /^\s*-\s/.test(line)) {
+      continue;
+    } else {
+      droppingList = false;
+    }
+    kept.push(line);
+  }
+  for (const [k, v] of entries) {
+    if (!written.has(k.toLowerCase())) kept.push(`${k}: ${v}`);
+  }
+  return ["---", ...kept, content.slice(end + 1)].join("\n");
+}
+
+/** 审核状态给人看的说法。 */
+const REVIEW_LABELS = {
+  draft: "草稿",
+  pending: "待人审",
+  approved: "已生效",
+  rejected: "被否掉",
+  expired: "已作废",
+};
+
+/** 人的三种说法 → 落到条目上的状态。 */
+const REVIEW_ACTIONS = new Map([
+  ["approve", "approved"],
+  ["reject", "rejected"],
+  ["pending", "pending"],
+]);
+
+/**
+ * 审核一条知识条目：只改 frontmatter 的 review_status / reviewed_at / reviewed_by，正文与其余字节原样。
+ * 历史不删；状态迁移非法时拒绝且不改文件。审计只是这三个键——不记正文。
+ * @returns {{ file: null, mode: "review", warnings: string[], review: { target, from, to } }}
+ */
+function reviewEntry(root, target, { action, reviewed_by, ingested_at }) {
+  const to = REVIEW_ACTIONS.get(action);
+  if (!to) {
+    return { error: `审核动作只能是 approve（这条可以了）/ reject（这条否掉）/ pending（先别用），收到的是「${action}」。这次什么也没动` };
+  }
+  const checked = withinRootRel(root, target, "review_target");
+  if (checked.error) return { error: checked.error };
+  const missing = existingEntry(checked, "review_target");
+  if (missing) return { error: missing.error };
+
+  const before = fs.readFileSync(checked.abs, "utf8");
+  const from = reviewStatusOf(parseFrontmatter(before));
+  if (!canTransitionReview(from, to)) {
+    return { error: `这条现在${REVIEW_LABELS[from] || from}，不能直接改成${REVIEW_LABELS[to] || to}——已作废的条目要靠写一条新的取代它，不能把状态改回来。这次什么也没动` };
+  }
+
+  const stamp = (ingested_at || new Date().toISOString()).slice(0, 19).replace("T", " ");
+  const by = String(reviewed_by ?? "").trim() || "unknown";
+  const next = setFrontmatterKeys(before, [
+    ["review_status", to],
+    ["reviewed_at", stamp],
+    ["reviewed_by", by],
+  ]);
+  try { fs.writeFileSync(checked.abs, next, "utf8"); }
+  catch (err) { return { error: `没能改这条的状态（${checked.rel}）：${err && err.message ? err.message : String(err)}。这次什么也没动，可以稍后再试` }; }
+
+  // 该根已有词面索引时同步：转 approved 的要进索引，转出 approved 的要退出去；没有索引就不建。
+  try { refreshIndexIfPresent(root, { force: true }); } catch { /* 索引更新失败不影响这次操作；下次检索会补齐 */ }
+  return {
+    file: null,
+    mode: "review",
+    warnings: [],
+    review: { target: checked.rel, from, to },
+  };
+}
+
+/**
  * 写入一条多前端贡献的记忆。
  * @param {object} p
  * @param {string} p.root        语料根（必填）
@@ -191,10 +301,16 @@ function removeEntry(root, replaces, { purge, ingested_at }) {
  * @param {string} [p.ingested_at] 注入时间（ISO；缺省 now。测试确定性用）
  * @param {boolean|object} [p.correction] 与 replaces 同时给出才勘误。true，或一个非数组对象。
  * @param {boolean} [p.removal]  与 replaces 同时给出才只删或只撤那条旧条目：不用给 channel、summary 和正确内容。
- * @param {string} [p.replaces]  同根相对 .md。只给意图（correction / removal）或只给 replaces 会拒绝且不改库。
+ * @param {string} [p.replaces]  同根相对 .md。只给意图（correction / removal / review）或只给 replaces 会拒绝且不改库。
  * @param {boolean} [p.purge]    true 才删除旧文件；默认把旧条目放进沉默。
- * @returns {{ file: string, mode: "inline"|"reference", warnings: string[], correction?: object }}
- *          只删/只撤时返回 { file: null, mode: "removal", warnings, removal: { target, action } }
+ * @param {"approve"|"reject"|"pending"} [p.review] 人明确表态才给：审核一条已有条目，只改状态，不写新条目。
+ * @param {string} [p.review_status] 写新条目时的初始审核状态（draft/pending/approved/rejected/expired）。不写就是 approved。
+ * @param {string} [p.reviewed_by] 谁审的（写进条目的审核痕）。审核动作与 expire_replaced 时用。
+ * @param {string} [p.entry_kind] 条目性质：memory/product/knowledge。truth 不经这里写。
+ * @param {string} [p.relation_type] 同物关系八类之一，必须与 relation_target 成对。
+ * @param {string} [p.relation_target] 关系指向的条目：同根相对、已存在的 .md。
+ * @param {boolean} [p.expire_replaced] 与 correction 同用：旧条目被取代的同时标为已作废（回滚）。
+ * @returns {{ file: string|null, mode: "inline"|"reference"|"removal"|"review", warnings: string[], correction?: object, removal?: object, review?: object, draft?: string }}
  *          失败时返回 { error }
  */
 export function ingest(p) {
@@ -210,6 +326,21 @@ export function ingest(p) {
   if (correction && p.removal === true) {
     return { error: "意图矛盾：改错（correction）与只删或只撤（removal）只能选一个——要写下正确内容用 correction，只删掉或只撤出用 removal。这次什么也没动" };
   }
+
+  // 审核（review）：人明确表态后改一条知识条目的审核状态，不写新条目，也不改正文。
+  // 与改错/删除互斥：审核只动状态，改内容用 correction。
+  const reviewAction = String(p.review ?? "").trim().toLowerCase();
+  if (reviewAction) {
+    if (correction || p.removal === true) {
+      return { error: "意图矛盾：审核（review）只改知识条目的状态，不改内容也不删条目——要改内容用 correction，要删掉用 removal。这次什么也没动" };
+    }
+    return reviewEntry(root, p.replaces, {
+      action: reviewAction,
+      reviewed_by: p.reviewed_by,
+      ingested_at: p.ingested_at,
+    });
+  }
+
   // 只删/只撤不写新条目，所以不经过下面 channel / summary / content 的必填校验。
   if (p.removal === true) return removeEntry(root, p.replaces, { purge: p.purge === true, ingested_at: p.ingested_at });
 
@@ -234,6 +365,11 @@ export function ingest(p) {
   let entryKind = String(p.entry_kind ?? "").trim().toLowerCase();
   if (entryKind && !ENTRY_KINDS.has(entryKind)) {
     return { error: `entry_kind 只能是 ${[...ENTRY_KINDS].join(" / ")}；truth 只能放在真值根，不能经写入接口进运行库` };
+  }
+  // 初始审核状态（规格 2.2）：不写就是 approved，现有条目行为不变。草稿写 draft。
+  const initialReview = String(p.review_status ?? "").trim().toLowerCase();
+  if (initialReview && !REVIEW_STATUSES.has(initialReview)) {
+    return { error: `review_status 只能是 ${[...REVIEW_STATUSES].join(" / ")}，收到的是「${initialReview}」。这次什么也没写` };
   }
   const relationType = String(p.relation_type ?? "").trim().toLowerCase();
   const relationTargetRaw = String(p.relation_target ?? "").trim();
@@ -301,6 +437,7 @@ export function ingest(p) {
 
   const lines = ["---", `channel: ${channel}`, `ingested_at: ${stamp}`];
   if (entryKind) lines.push(`entry_kind: ${entryKind}`);
+  if (initialReview) lines.push(`review_status: ${initialReview}`); // 不写就是 approved，现有条目行为不变
   if (relationType) {
     lines.push(`relation_type: ${relationType}`);
     lines.push(`relation_target: ${relationTarget}`);
@@ -324,11 +461,16 @@ export function ingest(p) {
       if (purge) fs.unlinkSync(oldEntry.abs);
       else {
         const before = fs.readFileSync(oldEntry.abs, "utf8");
-        fs.writeFileSync(
-          oldEntry.abs,
-          suppressEntry(before, { superseded_by: newRel, corrected_at: stamp }),
-          "utf8",
-        );
+        let after = suppressEntry(before, { superseded_by: newRel, corrected_at: stamp });
+        // 回滚：写一条新的取代旧的，同时把旧的标为已作废（规格 2.4）。历史不删，只留状态痕。
+        if (p.expire_replaced === true) {
+          after = setFrontmatterKeys(after, [
+            ["review_status", "expired"],
+            ["reviewed_at", stamp],
+            ["reviewed_by", String(p.reviewed_by ?? "").trim() || channel],
+          ]);
+        }
+        fs.writeFileSync(oldEntry.abs, after, "utf8");
       }
     } catch (err) {
       try { fs.unlinkSync(fp); } catch { /* 回滚失败也不掩盖原始错误 */ }
@@ -340,7 +482,13 @@ export function ingest(p) {
   // 这个根已经有词法索引时，把这次写入带进库的变化更新进去；没有索引就不建。
   // 勘误用 force 重建一次分片：旧条目改了 frontmatter 但文件还在，增量可能把它留在倒排里。
   try { refreshIndexIfPresent(root, oldEntry ? { force: true } : undefined); } catch { /* 索引更新失败不影响入库；下次检索会全量扫描或再试 */ }
-  return { file: fp, mode: content ? "inline" : "reference", warnings, ...(correctionInfo ? { correction: correctionInfo } : {}) };
+  return {
+    file: fp,
+    mode: content ? "inline" : "reference",
+    warnings,
+    ...(correctionInfo ? { correction: correctionInfo } : {}),
+    ...(initialReview ? { draft: initialReview } : {}),
+  };
 }
 
 // ---- CLI：node engine/ingest.mjs --root <目录> --channel <前端> --summary <摘要> [--content <正文>|--source-path <路径>] [--event <标签>] ----
@@ -371,6 +519,13 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("engine/inge
     removal: argv.includes("--removal") ? true : undefined,
     replaces: pick("--replaces"),
     purge: argv.includes("--purge") ? true : undefined,
+    review: pick("--review"),
+    review_status: pick("--review-status"),
+    reviewed_by: pick("--reviewed-by"),
+    entry_kind: pick("--entry-kind"),
+    relation_type: pick("--relation-type"),
+    relation_target: pick("--relation-target"),
+    expire_replaced: argv.includes("--expire-replaced") ? true : undefined,
   };
   const r = ingest(payload);
   if (r.error) { console.error(`✗ ${r.error}`); process.exit(1); }
@@ -378,6 +533,8 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("engine/inge
     console.log(r.removal.action === "purged"
       ? `✓ 已删除这条记忆（${r.removal.target}）`
       : `✓ 这条记忆不再被提起（${r.removal.target}）——文件还留着备查`);
+  } else if (r.mode === "review") {
+    console.log(`✓ 这条现在是${r.review.to}（原来是${r.review.from}）：${r.review.target}`);
   } else {
     console.log(`✓ 已入库（${r.mode === "inline" ? "落盘灌库" : "路径标记"}）：${r.file}`);
     if (r.correction) {
@@ -385,9 +542,10 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("engine/inge
         ? `✓ 已改好：写错的那条已删除（${r.correction.replaced}）`
         : `✓ 已改好：写错的那条不再被提起（${r.correction.replaced}）——文件还留着备查`);
     }
+    if (r.draft) console.log(`✓ 这条是草稿（review_status: ${r.draft}）：审核通过前不会被检索提起`);
   }
   // 处理旧条目要与写入同批生效：该根已有向量索引时一并补差（没有就不建）。
-  if (r.correction || r.removal) {
+  if (r.correction || r.removal || r.mode === "review") {
     try {
       const { refreshVectorIfPresent } = await import("./vector-source.mjs");
       await refreshVectorIfPresent(payload.root);

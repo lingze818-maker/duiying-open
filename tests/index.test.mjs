@@ -299,3 +299,27 @@ test("只撤/只删：词面索引里旧条目消失，且不新添任何条目"
   docs = JSON.parse(fs.readFileSync(indexFile(root), "utf8")).docs;
   assert.deepEqual(Object.keys(docs), []);
 });
+
+test("知识草稿不进索引，审核通过后重建才进；转出 approved 又退出", { skip: skipWithoutMini }, () => {
+  const root = tmp();
+  const draft = ingest({
+    root, channel: "zcode", summary: "甲牌 型号F 知识卡", content: "阿尔法 同物关系说明。",
+    entry_kind: "knowledge", review_status: "draft",
+  });
+  const rel = relOf(root, draft.file);
+  assert.equal(refreshIndex(root, { create: true }).ok, true);
+  const built = JSON.parse(fs.readFileSync(indexFile(root), "utf8"));
+  assert.equal(rel in built.docs, false, "草稿不该进索引：也不占候选名额");
+  assert.equal(search({ roots: [root], keywords: ["阿尔法"], detail: true }).results.length, 0);
+
+  // 审核通过：ingest 里的审核动作会顺手刷新已有索引。
+  const up = ingest({ root, review: "approve", replaces: rel, reviewed_by: "采购丁" });
+  assert.equal(up.review.to, "approved");
+  assert.ok(rel in JSON.parse(fs.readFileSync(indexFile(root), "utf8")).docs, "通过后应进索引");
+  assert.ok(search({ roots: [root], keywords: ["阿尔法"], detail: true }).results.some(r => r.path === rel));
+
+  // 否掉：退出索引。
+  ingest({ root, review: "reject", replaces: rel });
+  assert.equal(rel in JSON.parse(fs.readFileSync(indexFile(root), "utf8")).docs, false);
+  assert.equal(search({ roots: [root], keywords: ["阿尔法"], detail: true }).results.length, 0);
+});
