@@ -27,6 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { refreshIndexIfPresent } from "./candidate-recall.mjs";
 import { RELATION_TYPES, REVIEW_STATUSES, reviewStatusOf, canTransitionReview, parseFrontmatter } from "./lib.mjs";
+import { COLUMN_RULES } from "./columns.mjs";
 
 /** POSIX 上 path.isAbsolute 不认 Windows 盘符，会把 D:/笔记.md 误判成相对路径。 */
 function isAbsolutePath(p) {
@@ -81,6 +82,13 @@ const TARGET_WORDS = {
     hint: "请从检索结果里重新取那条的路径。",
     untouched: "这次什么也没动",
     empty: "没说是哪一条：审核要说清审的是哪条条目（replaces 不能为空）。这次什么也没动",
+  },
+  restore_target: {
+    field: "回滚目标（entry）",
+    missing: "要回滚的那条",
+    hint: "请从检索结果里重新取那条的路径。",
+    untouched: "这次什么也没动",
+    empty: "没说是哪一条：回滚要说清回到哪条条目的哪一版。这次什么也没动",
   },
 };
 
@@ -193,8 +201,9 @@ function removeEntry(root, replaces, { purge, ingested_at }) {
 /**
  * 改几个 frontmatter 键：已有的同名键整行替换，缺的追加到头部末尾；drop 列的键连其下的列表项一并删掉。
  * 头部不存在或未闭合时补一份新的，正文原样。其余字节不动。
+ * 导出给 scripts/knowledge-columns.mjs 的回填用——同一套写头规则，不再写第二份。
  */
-function setFrontmatterKeys(content, entries, { drop = [] } = {}) {
+export function setFrontmatterKeys(content, entries, { drop = [] } = {}) {
   const add = entries.map(([k, v]) => `${k}: ${v}`);
   const dropSet = new Set(drop.map(k => k.toLowerCase()));
   const want = new Map(entries.map(([k, v]) => [k.toLowerCase(), v]));
@@ -251,9 +260,10 @@ const REVIEW_ACTIONS = new Map([
 /**
  * 审核一条知识条目：只改 frontmatter 的 review_status / reviewed_at / reviewed_by，正文与其余字节原样。
  * 历史不删；状态迁移非法时拒绝且不改文件。审计只是这三个键——不记正文。
- * @returns {{ file: null, mode: "review", warnings: string[], review: { target, from, to } }}
+ * 带 snapshot 时，批准的同时把这条的整份内容复制成一条 no_index 快照（规格 2.6），历史不删。
+ * @returns {{ file: null, mode: "review", warnings: string[], review: { target, from, to, snapshot?: string } }}
  */
-function reviewEntry(root, target, { action, reviewed_by, ingested_at }) {
+function reviewEntry(root, target, { action, reviewed_by, ingested_at, snapshot }) {
   const to = REVIEW_ACTIONS.get(action);
   if (!to) {
     return { error: `审核动作只能是 approve（这条可以了）/ reject（这条否掉）/ pending（先别用），收到的是「${action}」。这次什么也没动` };
@@ -279,13 +289,126 @@ function reviewEntry(root, target, { action, reviewed_by, ingested_at }) {
   try { fs.writeFileSync(checked.abs, next, "utf8"); }
   catch (err) { return { error: `没能改这条的状态（${checked.rel}）：${err && err.message ? err.message : String(err)}。这次什么也没动，可以稍后再试` }; }
 
+  // 批准快照（规格 2.6）：只记成快照条目，不新建服务、不建库；快照自己 no_index，不进检索面。
+  let snapRel;
+  if (snapshot === true) {
+    try { snapRel = writeSnapshot(root, checked.rel, next, { reviewed_by: by, stamp }); }
+    catch (err) { return { error: `状态已改为${REVIEW_LABELS[to] || to}，但快照没写成（${err && err.message ? err.message : String(err)}）。条目已生效，可稍后重试快照` }; }
+  }
+
   // 该根已有词面索引时同步：转 approved 的要进索引，转出 approved 的要退出去；没有索引就不建。
   try { refreshIndexIfPresent(root, { force: true }); } catch { /* 索引更新失败不影响这次操作；下次检索会补齐 */ }
   return {
     file: null,
     mode: "review",
     warnings: [],
-    review: { target: checked.rel, from, to },
+    review: { target: checked.rel, from, to, ...(snapRel ? { snapshot: snapRel } : {}) },
+  };
+}
+
+/** 快照目录：<root>/knowledge-snapshots/（与 ingest/ 并列，不混进各 channel 的条目里）。 */
+const SNAPSHOT_DIR = "knowledge-snapshots";
+
+/** 原条目相对路径 → 快照文件前缀。路径里的分隔符换成 -，避免快照散到子目录。 */
+function snapshotSlug(rel) {
+  const s = String(rel).replace(/\.md$/i, "").replace(/[\\/]+/g, "-").replace(/[^\w\-.\u4e00-\u9fff]/g, "-");
+  return s.slice(0, 60) || "entry";
+}
+
+/** 数一数这条已有几版快照，下一版就是 n+1。 */
+function nextSnapshotVersion(root, slug) {
+  let n = 0;
+  try {
+    for (const f of fs.readdirSync(path.join(root, SNAPSHOT_DIR))) {
+      if (f.startsWith(slug + "-v") && f.endsWith(".md")) n += 1;
+    }
+  } catch { /* 目录还没有：从 0 起 */ }
+  return n + 1;
+}
+
+/**
+ * 写一条批准快照：把这条条目的整份内容（含它当时的 frontmatter）原样放进正文，
+ * 快照自己的头部只记是什么、第几版、何时、谁批准。回滚时剥掉这层头部就是原条目全文。
+ * 头部写 suppress + no_index 两个键：快照不上检索面（suppress 管全量路径，no_index 管索引），
+ * 也不写 entry_kind——快照不是知识卡，不进周报的知识统计。
+ */
+function writeSnapshot(root, rel, fullContent, { reviewed_by, stamp }) {
+  const slug = snapshotSlug(rel);
+  const version = nextSnapshotVersion(root, slug);
+  const dir = path.join(root, SNAPSHOT_DIR);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${slug}-v${version}.md`);
+  const head = [
+    "---",
+    "suppress: true",
+    "no_index: true",
+    `snapshot_of: ${rel}`,
+    `snapshot_version: ${version}`,
+    `snapshot_at: ${stamp}`,
+    `reviewed_by: ${reviewed_by}`,
+    "---",
+    "",
+  ].join("\n");
+  fs.writeFileSync(file, head + fullContent, "utf8");
+  return path.relative(root, file).split(path.sep).join("/");
+}
+
+/** 把快照内容剥掉快照自己的头部，剩下来的就是当时那条条目的全文。 */
+function snapshotBody(content) {
+  if (!content.startsWith("---\n")) return content;
+  const end = content.indexOf("\n---", 4);
+  if (end < 0) return content;
+  return content.slice(end + 4).replace(/^\r?\n/, "");
+}
+
+/**
+ * 回滚到某一版批准快照（规格 2.6）。
+ * 先给当前版本再留一份快照（回滚本身也可逆），再把那一版原文写回条目，留 recovered 痕。
+ * 状态跟着快照走：快照是批准时拍的，回滚回来就是那一版的 approved。
+ * @returns {{ file: string, mode: "restore", warnings: string[], restored: object } | { error }}
+ */
+export function restoreSnapshot(p) {
+  const root = p?.root ? String(p.root).trim() : "";
+  if (!root) return { error: "root 不能为空" };
+  const checked = withinRootRel(root, p.entry, "restore_target");
+  if (checked.error) return { error: checked.error };
+  const missing = existingEntry(checked, "restore_target");
+  if (missing) return { error: missing.error };
+  const version = Number(p.version);
+  if (!Number.isInteger(version) || version < 1) {
+    return { error: "回滚要说清回到第几版：version 从 1 起，取快照条目上的 snapshot_version。这次什么也没动" };
+  }
+  const slug = snapshotSlug(checked.rel);
+  const snapRel = `${SNAPSHOT_DIR}/${slug}-v${version}.md`;
+  const snapAbs = path.join(root, SNAPSHOT_DIR, `${slug}-v${version}.md`);
+  if (!fs.existsSync(snapAbs)) {
+    return { error: `找不到这条的第 ${version} 版快照（${snapRel}）。这次什么也没动` };
+  }
+  const body = snapshotBody(fs.readFileSync(snapAbs, "utf8"));
+  if (!body.trim()) return { error: `第 ${version} 版快照是空的，不能拿来回滚。这次什么也没动` };
+
+  const nowIso = p.ingested_at || new Date().toISOString();
+  const stamp = nowIso.slice(0, 19).replace("T", " ");
+  const by = String(p.reviewed_by ?? "").trim() || "unknown";
+
+  // 当前版本先留一份：回滚是可逆的，不是覆盖掉这一段历史。
+  let kept;
+  try { kept = writeSnapshot(root, checked.rel, fs.readFileSync(checked.abs, "utf8"), { reviewed_by: by, stamp }); }
+  catch (err) { return { error: `没能先给当前版本留快照（${err && err.message ? err.message : String(err)}）。这次什么也没动` }; }
+
+  const restored = setFrontmatterKeys(body, [
+    ["restored_from", snapRel],
+    ["restored_at", stamp],
+    ["reviewed_by", by],
+  ]);
+  try { fs.writeFileSync(checked.abs, restored, "utf8"); }
+  catch (err) { return { error: `没能写回条目（${checked.rel}）：${err && err.message ? err.message : String(err)}。当前版本快照已留（${kept}），可稍后重试` }; }
+  try { refreshIndexIfPresent(root, { force: true }); } catch { /* 索引失败下次检索会补齐 */ }
+  return {
+    file: checked.rel,
+    mode: "restore",
+    warnings: [],
+    restored: { entry: checked.rel, version, snapshot: snapRel, kept_as: kept, at: stamp, by },
   };
 }
 
@@ -309,6 +432,10 @@ function reviewEntry(root, target, { action, reviewed_by, ingested_at }) {
  * @param {string} [p.entry_kind] 条目性质：memory/product/knowledge。truth 不经这里写。
  * @param {string} [p.relation_type] 同物关系八类之一，必须与 relation_target 成对。
  * @param {string} [p.relation_target] 关系指向的条目：同根相对、已存在的 .md。
+ * @param {string} [p.alias]     别名卡的叫法（逗号分隔），必须与同物类关系成对。
+ * @param {string} [p.column]    栏目名（规格 2.6）：知识卡归属哪个共创栏目，自由字符串，配置侧校验。
+ * @param {string} [p.rule]      规则卡能声明的约束（brand_pinned / model_lock），只写在知识条目上。
+ * @param {boolean} [p.snapshot] 与 review: approve 同用：批准的同时留一条 no_index 快照（规格 2.6）。
  * @param {boolean} [p.expire_replaced] 与 correction 同用：旧条目被取代的同时标为已作废（回滚）。
  * @returns {{ file: string|null, mode: "inline"|"reference"|"removal"|"review", warnings: string[], correction?: object, removal?: object, review?: object, draft?: string }}
  *          失败时返回 { error }
@@ -338,6 +465,7 @@ export function ingest(p) {
       action: reviewAction,
       reviewed_by: p.reviewed_by,
       ingested_at: p.ingested_at,
+      snapshot: p.snapshot === true,
     });
   }
 
@@ -385,6 +513,16 @@ export function ingest(p) {
   if (aliasRaw && !relationType) {
     return { error: "别名（alias）要有目标：别名卡得同时给 relation_type 与 relation_target，检索才知道把叫法映射到哪条。这次什么也没写" };
   }
+  // 栏目与规则卡（规格 2.6）：规则受控，且只写在知识条目上；栏目名自由写，配不配得上由栏目配置校验。
+  const ruleRaw = String(p.rule ?? "").trim().toLowerCase();
+  if (ruleRaw && !COLUMN_RULES.has(ruleRaw)) {
+    return { error: `规则（rule）不认识：${ruleRaw}（受控取值：${[...COLUMN_RULES].join(" / ")}）。这次什么也没写` };
+  }
+  if (ruleRaw && entryKind && entryKind !== "knowledge") {
+    return { error: `规则卡只写在知识条目上：带 rule 时 entry_kind 只能是 knowledge，或者不写。这次什么也没写` };
+  }
+  if (ruleRaw && !entryKind) entryKind = "knowledge";
+  const columnRaw = String(p.column ?? "").trim().replace(/[\r\n]+/g, " ");
   let relationTarget = null;
   if (relationType) {
     // 关系只写在知识条目上；没写性质时缺省就是 knowledge。
@@ -450,6 +588,8 @@ export function ingest(p) {
     if (aliasRaw) lines.push(`alias: ${aliasRaw}`); // 别名卡：人的叫法 → relation_target 指向的那条
   }
   if (p.event) lines.push(`event: ${safeSegment(p.event, 40).replace(/-/g, "_")}`);
+  if (columnRaw) lines.push(`column: ${columnRaw}`); // 栏目归属（规格 2.6）：配置侧校验栏目名与必填人
+  if (ruleRaw) lines.push(`rule: ${ruleRaw}`); // 规则卡：brand_pinned / model_lock
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
   if (oldEntry) lines.push(`corrects: ${oldEntry.rel}`);
   lines.push("---", "", `# ${title}`, "");
