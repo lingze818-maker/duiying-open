@@ -379,6 +379,12 @@ export function ingest(p) {
   if (!relationType && relationTargetRaw) {
     return { error: "给了关系目标（relation_target）却没给关系类型（relation_type）：一条关系要有类型" };
   }
+  // 别名（规格 2.2）：别名卡把「人的叫法」映射到一条目标条目，检索时用它扩展查询。
+  // 没有目标就没有映射——所以别名必须与关系成对。
+  const aliasRaw = String(p.alias ?? "").trim().replace(/[\r\n]+/g, " ");
+  if (aliasRaw && !relationType) {
+    return { error: "别名（alias）要有目标：别名卡得同时给 relation_type 与 relation_target，检索才知道把叫法映射到哪条。这次什么也没写" };
+  }
   let relationTarget = null;
   if (relationType) {
     // 关系只写在知识条目上；没写性质时缺省就是 knowledge。
@@ -441,6 +447,7 @@ export function ingest(p) {
   if (relationType) {
     lines.push(`relation_type: ${relationType}`);
     lines.push(`relation_target: ${relationTarget}`);
+    if (aliasRaw) lines.push(`alias: ${aliasRaw}`); // 别名卡：人的叫法 → relation_target 指向的那条
   }
   if (p.event) lines.push(`event: ${safeSegment(p.event, 40).replace(/-/g, "_")}`);
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
@@ -525,6 +532,7 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("engine/inge
     entry_kind: pick("--entry-kind"),
     relation_type: pick("--relation-type"),
     relation_target: pick("--relation-target"),
+    alias: pick("--alias"),
     expire_replaced: argv.includes("--expire-replaced") ? true : undefined,
   };
   const r = ingest(payload);

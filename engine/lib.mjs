@@ -335,6 +335,30 @@ export function isInactiveRelation(fm) {
   return !!r && r.valid && (r.type === "wrong" || r.type === "obsolete");
 }
 
+/** 别名词（规格 2.2 的 alias）：逗号分隔，可以写成数组。空值返回空数组。 */
+export function aliasOf(fm) {
+  const raw = (fm || new Map()).get("alias");
+  const list = Array.isArray(raw) ? raw : String(raw ?? "").split(/[,，、]/);
+  return list.map(s => String(s).trim()).filter(Boolean);
+}
+
+/**
+ * 别名卡：已生效、带别名、指向同一库里一条目标条目的知识条目。
+ * 检索前用它把「人的叫法」映射到目标条目——这是知识卡唯一能改变召回结果的通道。
+ * 只有同物类关系算（同型号不同配置、业务可替代不算：它们不是同一样东西）。
+ */
+export function aliasCardOf(fm) {
+  const f = fm || new Map();
+  if (String(f.get("entry_kind") ?? "").trim().toLowerCase() !== "knowledge") return null;
+  if (!REVIEW_STATUSES.has(reviewStatusOf(f)) || reviewStatusOf(f) !== "approved") return null;
+  const aliases = aliasOf(f);
+  if (!aliases.length) return null;
+  const rel = relationOf(f);
+  if (!rel || !rel.valid || !rel.target) return null;
+  if (!isSameItemRelation(rel.type)) return null;
+  return { aliases, target: rel.target, type: rel.type };
+}
+
 /**
  * 知识条目的审核状态（规格 2.2）。缺省 approved——现有条目没写这个键，行为不变。
  * draft 草稿 / pending 待审 / approved 生效 / rejected 否掉 / expired 已作废。

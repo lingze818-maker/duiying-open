@@ -8,9 +8,9 @@ import {
   unigramHits, UNIGRAM_WEIGHT, UNIGRAM_NOTE,
   overlapRatio, isSuppressed, formatLocalDate, memoryKey, joinRoot,
   classifyIntent, anchorKeywords, lexicalScore, isDuplicateQuery, markSurfaced, GATE_TTL_MS,
-  isTimeOnlyQuery, supersessionApplies, isInactiveRelation,
+  isTimeOnlyQuery, supersessionApplies, isInactiveRelation, aliasCardOf,
 } from "./lib.mjs";
-import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot, isTruthEntry } from "./scan.mjs";
+import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot, isTruthEntry, readFrontmatterOnly } from "./scan.mjs";
 import { recallCandidates } from "./candidate-recall.mjs";
 import { extractKnowledgeCandidates, describeCandidate } from "./knowledge.mjs";
 import { diagnoseGaps } from "./diagnose.mjs";
@@ -222,6 +222,37 @@ function withVectorDocs(docs, vecHits, roots, skip) {
  *   多个根时每条带 root（解析后的绝对路径）；path 与 links 相对该根。
  *   只有 gate 打开时才带 gate 字段。
  */
+
+/**
+ * 查询前的别名扩展（步骤 4 遗留）：扫各根找已生效的别名卡，命中就返回它指向的目标条目。
+ * 只读头部不切全文，几百篇的根扫一遍是毫秒级；最多认 3 张卡，避免一次查询被扩成一串。
+ * 别名卡的门槛在 aliasCardOf：知识条目、已生效、带别名、同物类关系、有目标。
+ * 这里只负责找卡；加分在 rank 里做——**扩展词不进查询**，免得稀释原词、把原本的第一名挤掉。
+ */
+function expandByAliases(roots, keywords, skip) {
+  const scored = [];
+  const query = keywords.map(k => k.toLowerCase().replace(/\s+/g, "")).filter(k => k.length >= 2);
+  if (!query.length) return [];
+  for (const root of roots) {
+    const rootFwd = resolvedRoot(root);
+    for (const file of walkMarkdown(rootFwd, skip)) {
+      const card = aliasCardOf(readFrontmatterOnly(file));
+      if (!card) continue;
+      const aliases = card.aliases.map(a => a.toLowerCase().replace(/\s+/g, ""));
+      // 按覆盖度排：查询词里有多少个能对上这张卡的别名。一次查询常会碰到多张卡，
+      // 只取覆盖最高的几张——短词（规格、单位）会误碰别的卡，按命中数排个序就不会被挤掉。
+      const hits = query.filter(q => aliases.some(a => a.includes(q) || q.includes(a))).length;
+      if (!hits) continue;
+      const doc = readMemoryWithinRoot(rootFwd, card.target, skip);
+      if (!doc) continue;
+      const rel = String(file).replace(/\\/g, "/").replace(rootFwd + "/", "");
+      scored.push({ card: rel, target: card.target, targetTitle: doc.title, hits, ratio: hits / query.length });
+    }
+  }
+  scored.sort((a, b) => (b.ratio - a.ratio) || (b.hits - a.hits));
+  return scored.slice(0, 3);
+}
+
 export function search(opts) {
   const roots = opts.roots;
   const multiRoot = new Set(roots.map(resolvedRoot)).size > 1;
@@ -266,6 +297,9 @@ export function search(opts) {
     });
   }
   const skip = opts.exclude ? new Set([...SKIP_DIRS, ...opts.exclude]) : SKIP_DIRS;
+  // 知识卡生效后的别名（步骤 4 遗留）：只用来给目标条目定向加分，扩展词不进查询。
+  const aliasCards = expandByAliases(roots, keywords, skip);
+  const aliasTargets = new Set(aliasCards.map(c => c.target));
   const expanded = expandSynonyms(keywords);
   const silenceQuery = expanded.map(k => k.toLowerCase());
   const qTokens = [...new Set(expanded.flatMap(k => tokenize(k)))];
@@ -314,6 +348,17 @@ export function search(opts) {
       // lexical 保持 0：真词面命中若与单字同时存在，仍然排在前面。
       r.score = s;
       r.unigram = true;
+    }
+  }
+
+  // 别名卡命中的目标条目：定向加分到第一。只动这一条的分数，其他条目的相对次序一点不变——
+  // 人用别名问的，就是那件东西；但这条加分不外溢，不会把别人的名次挤乱。
+  if (aliasTargets.size) {
+    const topScore = Math.max(0, ...scored.map(r => r.score));
+    for (const r of scored) {
+      if (!aliasTargets.has(r.d.rel)) continue;
+      r.score = topScore * 1.05;
+      r.aliasBoosted = true;
     }
   }
 
@@ -460,6 +505,9 @@ export function search(opts) {
     const ranks = sourceRanks.get(r.idx);
     if (ranks) out.source_rank = ranks;
     out.in_pool = true;
+    // 这条是被哪张别名卡带进来的（知识卡生效后才可能有）：给调用方一个可追溯的来路。
+    const byCard = aliasCards.find(c => c.target === r.d.rel);
+    if (byCard) out.via_alias = byCard.card;
     const sup = r.d.fm.get("superseded_by");
     const note = notes.get(memoryKey(r.d));
     const parts = [];
