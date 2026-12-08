@@ -182,3 +182,21 @@ test("知识候选: CLI 能跑——dry-run 打印候选不写库，缺决策文
 
   assert.match(renderEvidence(extractKnowledgeCandidates(decisionsFixture())[0]), /\| Q/);
 });
+
+test("知识候选: 同类多条且计数相同时也能排序（真实数据会撞到，候选对象必须带 key）", () => {
+  const mk = (id, name, selectedName) => ({
+    case_id: id,
+    input: { brand: "甲牌", name, category: "润滑油" },
+    candidates: ["C001"],
+    selected: "C002",
+    selected_facts: { brand: "甲牌", name: selectedName, category: "润滑油" },
+    confirmed: true, // 单例靠人工确认留下，两条都是 count=1、type 相同
+  });
+  const out = extractKnowledgeCandidates([mk("Q1", "油一号", "油甲"), mk("Q2", "油二号", "油乙")]);
+  assert.equal(out.length >= 2, true);
+  for (const c of out) assert.equal(typeof c.key, "string");
+  assert.equal(new Set(out.map(c => c.key)).size, out.length, "同类候选的 key 不重复");
+  // 重复调用顺序稳定，不会因为排序拿不到 key 而崩或抖动。
+  const again = extractKnowledgeCandidates([mk("Q1", "油一号", "油甲"), mk("Q2", "油二号", "油乙")]);
+  assert.deepEqual(again.map(c => c.key), out.map(c => c.key));
+});
