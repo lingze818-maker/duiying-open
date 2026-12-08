@@ -50,7 +50,8 @@ function collector() {
   return {
     /** caseIds 可以是单个编号或编号数组；count 按例数累加，不是按调用次数。 */
     add(key, item, caseIds) {
-      if (!map.has(key)) map.set(key, { ...item, count: 0, cases: [], confirmed: false });
+      // key 要跟着对象走：后面排序会拿它做同类候选的稳定次序，丢了会在同类多条时崩。
+      if (!map.has(key)) map.set(key, { key, ...item, count: 0, cases: [], confirmed: false });
       const slot = map.get(key);
       const ids = (Array.isArray(caseIds) ? caseIds : [caseIds]).filter(Boolean);
       slot.count += Math.max(1, ids.length);
