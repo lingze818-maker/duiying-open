@@ -12,6 +12,7 @@ import {
 } from "./lib.mjs";
 import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithinRoot, isTruthEntry } from "./scan.mjs";
 import { recallCandidates } from "./candidate-recall.mjs";
+import { extractKnowledgeCandidates, describeCandidate } from "./knowledge.mjs";
 
 const NEAR_DUP = 0.75;
 const HINT = "除非对方问起或自然相关，不要主动罗列这些记忆。";
@@ -471,8 +472,12 @@ export function search(opts) {
   return rank(docs, buildStats(docs), true);
 }
 
-/** doctor 体检（--doctor 与 MCP memory_doctor 共用）。 */
-export function runDoctor(roots, exclude) {
+/**
+ * doctor 体检（--doctor 与 MCP memory_doctor 共用）。
+ * 给了 opts.decisions（采购决策记录）时，另出一类 knowledge_candidate 候选（规格 2.4）：
+ * 只产候选，不写库、不生效；写入草稿是 scripts/knowledge-candidates.mjs 的事。
+ */
+export function runDoctor(roots, exclude, opts = {}) {
   const skip = exclude ? new Set([...SKIP_DIRS, ...exclude]) : SKIP_DIRS;
   const docs = collectDocs(roots, skip).map(d => ({
     rel: d.rel,
@@ -482,5 +487,12 @@ export function runDoctor(roots, exclude) {
     content: d.content,
     tokens: new Set(d.tf.keys()),
   }));
-  return { count: docs.length, report: doctor(docs) };
+  const report = doctor(docs);
+  const decisions = Array.isArray(opts?.decisions) ? opts.decisions : [];
+  if (!decisions.length) return { count: docs.length, report };
+  const candidates = extractKnowledgeCandidates(decisions);
+  for (const c of candidates) {
+    report.push({ type: "knowledge_candidate", file: describeCandidate(c), detail: c.rule || `${c.from} → ${c.to}` });
+  }
+  return { count: docs.length, report, candidates };
 }
