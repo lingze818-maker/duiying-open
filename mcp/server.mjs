@@ -93,6 +93,7 @@ const TOOLS = [
         entry_kind: { type: "string", enum: ["memory", "product", "knowledge"], description: "可选：条目性质。知识卡与关系条目用 knowledge；真值不能经这里写" },
         relation_type: { type: "string", enum: ["exact", "recode", "temp_to_formal", "pack_diff", "variant_config", "business_alt", "wrong", "obsolete"], description: "可选：同物关系类型，写知识条目时用，必须与 relation_target 成对。wrong／obsolete 不参与检索" },
         relation_target: { type: "string", description: "可选：关系指向的那条条目，同库内已有的相对 .md 路径。必须与 relation_type 成对" },
+        alias: { type: "string", description: "可选：别名卡上「人平时怎么叫它」，逗号分隔。写了别名必须同时给 relation_type 与 relation_target——检索时用这些叫法去命中目标条目。只有同物类关系（exact／recode／temp_to_formal／pack_diff）算别名，条目还得是 approved 才生效" },
         expire_replaced: { type: "boolean", description: "人明确说「旧的作废，用新写的取代」时给 true，与 correction 同用：旧条目被取代并标为已作废。人没说要作废就不要给" },
         root: { type: "array", items: { type: "string" }, description: "可选：覆盖默认语料根目录（单值数组）" },
       },
@@ -353,6 +354,7 @@ export async function callTool(name, args, hooks = {}) {
       entry_kind: args.entry_kind,
       relation_type: args.relation_type,
       relation_target: args.relation_target,
+      alias: args.alias,
       expire_replaced: args.expire_replaced,
     });
     if (r.error) return { isError: true, text: r.error };

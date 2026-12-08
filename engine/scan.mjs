@@ -68,6 +68,26 @@ export function readMemoryFile(rootFwd, file) {
 }
 
 /**
+ * 只读一篇笔记的头部（frontmatter），不切词、不读正文。
+ * 查询前的别名扩展要扫全根找别名卡，只看头部就够——省掉几百次全文切词。
+ * 头部超过 4KB 的条目按「不是别名卡」处理：正常条目不会那么长，真超长时宁可漏也不慢。
+ */
+export function readFrontmatterOnly(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(4096);
+    const n = fs.readSync(fd, buf, 0, 4096, 0);
+    const text = buf.subarray(0, n).toString("utf8");
+    return parseFrontmatter(text);
+  } catch {
+    return new Map();
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* 读失败就按没有头部算 */ } }
+  }
+}
+
+/**
  * 只读授权根里的一篇笔记。拒绝越出根、拒绝索引目录。
  * 读不到或相对路径对不上时返回 null，不抛错。
  */
