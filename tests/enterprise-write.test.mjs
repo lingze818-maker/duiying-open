@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuditLog } from "../engine/audit.mjs";
 import { createEnterpriseHandler } from "../server/enterprise.mjs";
+import { search as engineSearch } from "../engine/core.mjs";
 
 const DIRS = [];
 const SERVERS = [];
@@ -253,4 +254,100 @@ test("页面：命中结果上就有改、删、留着三个入口，走 /api/me
   // 页面上给人看的文字不出现内部参数名（脚本里作为实现细节出现没关系，所以只看按钮与提示文案）
   const visible = page.raw.slice(page.raw.indexOf("<body"), page.raw.indexOf("<script"));
   assert.doesNotMatch(visible, /correction|removal|purge/);
+});
+
+// ---- 知识条目的审核（步骤 9）----
+
+/** 写一条知识卡；extra 里的键直接落 frontmatter。 */
+function seedKnowledge(root, lib, rel, title, body, extra = {}) {
+  const abs = join(root, lib, rel);
+  mkdirSync(join(abs, ".."), { recursive: true });
+  const fm = ["channel: zcode", "date: 2026-12-08", "entry_kind: knowledge",
+    ...Object.entries(extra).map(([k, v]) => `${k}: ${v}`)];
+  writeFileSync(abs, `---\n${fm.join("\n")}\n---\n\n# ${title}\n\n${body}\n`, "utf8");
+  return abs;
+}
+
+test("审核：页面点「这条可以了」，草稿生效、检索能提起，与引擎（MCP 走的同一函数）一致", async () => {
+  const { root, handler } = setup();
+  seedKnowledge(root, "common", "ingest/zcode/k1.md", "甲牌 型号A 知识卡", "阿尔法 同物说明。", { review_status: "draft" });
+  const port = await listen(handler);
+
+  // 草稿：页面检索不到，引擎也检索不到（两处同一套过滤）。
+  const before = await search(port, "li", "阿尔法");
+  assert.equal(before.json.results.length, 0, "草稿不该被提起");
+  assert.equal(engineSearch({ roots: [join(root, "common")], keywords: ["阿尔法"], rerank: false }).results.length, 0);
+
+  const up = await memory(port, "admin", { lib: "common", intent: "approve", target: "ingest/zcode/k1.md" });
+  assert.equal(up.status, 200, up.raw);
+  assert.equal(up.json.review.from, "draft");
+  assert.equal(up.json.review.to, "approved");
+  assert.match(up.json.message, /已生效/);
+
+  // 页面：能提起，且结果带 entry_kind / review_status 供页面判断。
+  const after = await search(port, "li", "阿尔法");
+  assert.equal(after.json.results.length, 1);
+  assert.equal(after.json.results[0].entry_kind, "knowledge");
+  assert.equal(after.json.results[0].review_status, "approved");
+  // 引擎（MCP 的 memory_surface 走同一个 search）：同样能提起。
+  assert.equal(engineSearch({ roots: [join(root, "common")], keywords: ["阿尔法"], rerank: false }).results.length, 1);
+  // 审核痕落在条目里：谁、何时，不记正文。
+  const md = readFileSync(join(root, "common", "ingest/zcode/k1.md"), "utf8");
+  assert.match(md, /^review_status: approved$/m);
+  assert.match(md, /^reviewed_by: admin$/m);
+  assert.match(md, /^reviewed_at: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/m);
+});
+
+test("审核：否掉之后页面与引擎都不再提起；审计记 from/to，不记正文", async () => {
+  const { root, auditPath, handler } = setup();
+  seedKnowledge(root, "common", "ingest/zcode/k2.md", "甲牌 型号B 知识卡", "贝塔 同物说明。");
+  const port = await listen(handler);
+
+  // 缺省就是生效：先确认能检索到。
+  assert.equal((await search(port, "li", "贝塔")).json.results.length, 1);
+
+  const down = await memory(port, "admin", { lib: "common", intent: "reject", target: "ingest/zcode/k2.md" });
+  assert.equal(down.status, 200, down.raw);
+  assert.equal(down.json.review.from, "approved");
+  assert.equal(down.json.review.to, "rejected");
+
+  assert.equal((await search(port, "li", "贝塔")).json.results.length, 0, "否掉后不该被提起");
+  assert.equal(engineSearch({ roots: [join(root, "common")], keywords: ["贝塔"], rerank: false }).results.length, 0);
+
+  const log = readFileSync(auditPath, "utf8").trim().split("\n").map(l => JSON.parse(l));
+  const review = log.filter(x => x.action === "knowledge-review");
+  assert.equal(review.length, 1);
+  assert.equal(review[0].user, "admin");
+  assert.equal(review[0].lib, "common");
+  assert.equal(review[0].from, "approved");
+  assert.equal(review[0].to, "rejected");
+  assert.equal("content" in review[0] || "text" in review[0], false, "审计不记正文");
+});
+
+test("审核：没有写权限拒绝、非法意图拒绝、普通记忆不显示审核入口", async () => {
+  const { root, handler } = setup();
+  seedKnowledge(root, "common", "ingest/zcode/k3.md", "甲牌 型号C 知识卡", "伽马 说明。", { review_status: "draft" });
+  seed(root, "common", "ingest/zcode/plain.md", "普通笔记", "德尔塔 普通内容。");
+  const port = await listen(handler);
+
+  // li 只有 common 的读权限，没有写权限。
+  const denied = await memory(port, "li", { lib: "common", intent: "approve", target: "ingest/zcode/k3.md" });
+  assert.equal(denied.status, 403);
+  assert.match(readFileSync(join(root, "common", "ingest/zcode/k3.md"), "utf8"), /^review_status: draft$/m, "拒绝时不改状态");
+
+  const bad = await memory(port, "admin", { lib: "common", intent: "publish", target: "ingest/zcode/k3.md" });
+  assert.equal(bad.status, 400);
+  assert.match(bad.json.error, /不认识的意图/);
+
+  // 普通记忆不出 entry_kind，页面也就不会给它审核入口。
+  const plain = await search(port, "li", "德尔塔");
+  assert.equal(plain.json.results.length, 1);
+  assert.equal(plain.json.results[0].entry_kind, undefined);
+  assert.equal(plain.json.results[0].review_status, undefined);
+
+  // 页面模板里两个审核按钮在，且只在知识条目分支里出现。
+  const page = await request(port, { path: "/" });
+  assert.match(page.raw, /这条可以了/);
+  assert.match(page.raw, /这条否掉/);
+  assert.match(page.raw, /x\.entry_kind === "knowledge"/);
 });

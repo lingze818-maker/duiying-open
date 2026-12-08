@@ -25,6 +25,8 @@ import { search } from "../engine/core.mjs";
 import { resolveUserLibs, resolveUserRoots, canWrite } from "../engine/authz.mjs";
 import { AuditLog } from "../engine/audit.mjs";
 import { ingest } from "../engine/ingest.mjs";
+import { readMemoryWithinRoot } from "../engine/scan.mjs";
+import { reviewStatusOf } from "../engine/lib.mjs";
 import { createEmbedder } from "../engine/embedding.mjs";
 import { LocalFileStore } from "../engine/vector-store.mjs";
 import {
@@ -40,8 +42,12 @@ const STATIC_FILE = join(HERE, "static", "index.html");
 const WRITE_ACTIONS = new Set(["append", "compress"]);
 const SINGLE_ACTIONS = new Set(["append", "compress", "view", "read"]);
 const BODY_LIMIT = 1_000_000;
-/** 改错/删除的两种明确意图。参数名只给接入方看，页面上是日常说法。 */
-const MEMORY_INTENTS = new Set(["correct", "remove"]);
+/** 改错/删除/审核的明确意图。参数名只给接入方看，页面上是日常说法。 */
+const MEMORY_INTENTS = new Set(["correct", "remove", "approve", "reject", "pending"]);
+/** 审核意图：只改知识条目的状态，不写新条目、不改正文。 */
+const REVIEW_INTENTS = new Set(["approve", "reject", "pending"]);
+/** 审核状态给人看的说法。 */
+const REVIEW_LABELS = { approved: "已生效", rejected: "已否掉", pending: "先放着不生效", expired: "已作废", draft: "草稿" };
 
 export function resolveLibPaths(config, dataBase) {
   const libPaths = {};
@@ -157,7 +163,21 @@ export function createEnterpriseHandler({
       nowMs: pinnedNow,
     });
     // 每条带上库名：页面要用它把「这条」交回写接口；绝对路径不上页面。
-    const results = r.results.map(x => ({ ...x, lib: libOf(x, libs) }));
+    // 知识条目另带 entry_kind 与 review_status（只读）——页面据此决定显不显示审核入口。
+    const results = r.results.map(x => {
+      const lib = libOf(x, libs);
+      const out = { ...x, lib };
+      const libRoot = lib ? libPaths[lib] : "";
+      if (libRoot) {
+        const doc = readMemoryWithinRoot(libRoot, x.path);
+        const kind = doc ? String(doc.fm.get("entry_kind") ?? "").trim() : "";
+        if (kind) {
+          out.entry_kind = kind;
+          out.review_status = reviewStatusOf(doc.fm);
+        }
+      }
+      return out;
+    });
     auditLog.logSearch(user, q, libs.map(p => relative2(p)));
     sendJson(res, 200, { results, total: r.total });
   }
@@ -196,11 +216,11 @@ export function createEnterpriseHandler({
     const target = String(body.target ?? "").trim();
 
     if (!intent) {
-      sendJson(res, 400, { ok: false, error: "没说清是要改还是要删：改错说「这条写错了，改成…」，删除说「把这条删掉」或「先别删，留着」" });
+      sendJson(res, 400, { ok: false, error: "没说清要做什么：改错说「这条写错了，改成…」，删除说「把这条删掉」或「先别删，留着」，审核说「这条可以了」或「这条否掉」" });
       return;
     }
     if (!MEMORY_INTENTS.has(intent)) {
-      sendJson(res, 400, { ok: false, error: "不认识的意图：只支持改错（correct）和删除或撤下（remove）" });
+      sendJson(res, 400, { ok: false, error: "不认识的意图：只支持改错（correct）、删除或撤下（remove）、审核（approve／reject／pending）" });
       return;
     }
     if (!lib) {
@@ -237,7 +257,10 @@ export function createEnterpriseHandler({
     }
 
     let result;
-    if (intent === "correct") {
+    if (REVIEW_INTENTS.has(intent)) {
+      // 审核只改知识条目的状态与审核痕（谁、何时），不写新条目、不改正文。
+      result = ingest({ root, review: intent, replaces: target, reviewed_by: user });
+    } else if (intent === "correct") {
       const summary = firstLine(content).slice(0, 40) || "改错";
       result = ingest({
         root,
@@ -254,6 +277,24 @@ export function createEnterpriseHandler({
 
     if (result.error) {
       sendJson(res, 400, { ok: false, error: result.error });
+      return;
+    }
+
+    if (REVIEW_INTENTS.has(intent)) {
+      const review = result.review;
+      // 审计记谁、何时、哪类动作、哪个库、从什么状态到什么状态——不记正文。
+      auditLog.append({ user, action: "knowledge-review", lib, from: review.from, to: review.to });
+      const label = REVIEW_LABELS[review.to] || review.to;
+      const was = review.from === review.to ? "" : `（原来是${REVIEW_LABELS[review.from] || review.from}）`;
+      sendJson(res, 200, {
+        ok: true,
+        lib,
+        intent,
+        review,
+        message: review.to === "approved"
+          ? `这条现在是${label}${was}，从下一条检索起就能被提起。`
+          : `这条现在是${label}${was}，不会被检索提起。`,
+      });
       return;
     }
 

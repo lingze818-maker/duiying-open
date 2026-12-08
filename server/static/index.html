@@ -52,17 +52,25 @@ const userEl = document.getElementById("user");
 const statusEl = document.getElementById("status");
 const resultsEl = document.getElementById("results");
 const MATCH_LABEL = { semantic: "语义匹配", both: "词面+语义", lexical: "" };
+const REVIEW_LABEL = { draft: "草稿", pending: "待人审", approved: "已生效", rejected: "已否掉", expired: "已作废" };
 
 function esc(s) { const d = document.createElement("div"); d.textContent = String(s ?? ""); return d.innerHTML; }
 
 function cardHtml(x) {
   const lib = x.lib ?? "";
+  // 知识条目才出审核两个入口：这两句只对知识卡有意义，对普通记忆点了会把状态改乱。
+  const reviewActions = x.entry_kind === "knowledge"
+    ? `<button data-act="approve">这条可以了</button>
+          <button data-act="reject" class="danger">这条否掉</button>
+          <span class="reviewstate">${esc(REVIEW_LABEL[x.review_status] || x.review_status || "")}</span>`
+    : "";
   return `
       <div class="card" data-lib="${esc(lib)}" data-path="${esc(x.path)}">
         <div class="title">${esc(x.title)}${x.match && MATCH_LABEL[x.match] ? `<span class="match">${MATCH_LABEL[x.match]}</span>` : ""}</div>
         <div class="meta"><span class="lib">${esc(lib || "记忆库")}</span>${esc(x.date)}</div>
         <div class="excerpt">${esc(x.excerpt ?? "")}</div>
         <div class="actions">
+          ${reviewActions}
           <button data-act="correct">这条写错了，改成…</button>
           <button data-act="remove" class="danger">把这条删掉</button>
           <button data-act="hush">先别删，留着</button>
@@ -95,7 +103,9 @@ async function run() {
 }
 
 async function send(card, payload) {
-  const btn = card.querySelector(`button[data-act="${payload.intent === "correct" ? "save" : "remove"}"]`);
+  // 按意图找那颗按钮：改错走保存键，其余意图与按钮的 data-act 同名（remove／hush 共用删除键）。
+  const actName = payload.intent === "correct" ? "save" : payload.intent;
+  const btn = card.querySelector(`button[data-act="${actName}"]`) || card.querySelector('button[data-act="remove"]');
   statusEl.textContent = "处理中…";
   try {
     const r = await fetch("/api/memory", {
@@ -119,6 +129,7 @@ resultsEl.addEventListener("click", async e => {
   if (!card) return;
   const act = btn.dataset.act;
   const form = card.querySelector(".fixform");
+  if (act === "approve" || act === "reject") { await send(card, { intent: act }); return; }
   if (act === "correct") { form.hidden = false; form.querySelector("textarea").focus(); return; }
   if (act === "cancel") { form.hidden = true; return; }
   if (act === "save") {
