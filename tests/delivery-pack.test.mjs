@@ -30,10 +30,10 @@ const RUNS = [
   { case_id: "B", candidates: ["X9", "Y9"], state: "success_with_candidates" },
 ];
 
-/** 一条品牌冲突、一条同物异码。 */
+/** 一条品牌冲突、一条同物异码。带 confirmed：单例候选要人工确认才产出。 */
 const DECISIONS = [
-  { case_id: "A", input: { brand: "甲牌", name: "甲类" }, candidates: ["C009", "C001"], selected: "C001", selected_facts: { brand: "乙牌", name: "甲类" } },
-  { case_id: "B", input: { brand: "", name: "乙类" }, candidates: ["C008", "C002"], selected: "C002", corrected_from: "C008", selected_facts: { brand: "", name: "乙类" } },
+  { case_id: "A", input: { brand: "甲牌", name: "甲类" }, candidates: ["C009", "C001"], selected: "C001", selected_facts: { brand: "乙牌", name: "甲类" }, confirmed: true },
+  { case_id: "B", input: { brand: "", name: "乙类" }, candidates: ["C008", "C002"], selected: "C002", corrected_from: "C008", selected_facts: { brand: "", name: "乙类" }, confirmed: true },
 ];
 
 const COLUMNS = [{ name: "通用栏", template: "product_basic", contributors: ["zhang"], reviewers: ["wiki"], category: "*" }];
@@ -105,4 +105,40 @@ test("证据包: 裁定挑选按类型分开，同一批决策能各挑一条", 
   assert.equal(brand.caseId, "A");
   assert.equal(recode.caseId, "B");
   assert.equal(pickRulings([]).brand, null);
+});
+
+test("证据包: D3 把候选链到根里已有的卡，找到给路径与审核状态，找不到就说需新写", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  // 一张别名卡：alias 写「甲牌」；一张类目卡：category 写「甲类」
+  put(root, "knowledge/alias-a.md", [
+    "---", "entry_kind: knowledge", "review_status: approved", "column: 通用栏",
+    "relation_type: exact", "relation_target: products/001.md", "alias: 甲牌", "---", "",
+    "# 别名卡", "", "甲牌就是商品一那个牌子。", "",
+  ].join("\n"));
+  put(root, "knowledge/cat-a.md", [
+    "---", "entry_kind: knowledge", "review_status: draft", "category: 甲类", "---", "",
+    "# 类目卡", "", "甲类通常选乙牌。", "",
+  ].join("\n"));
+
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, taskMap: { A: "T1" },
+  });
+  const d3 = pack.files["D3-裁定记录.md"];
+  assert.match(d3, /对应知识卡/);
+  assert.match(d3, /knowledge\/alias-a\.md（approved）/, "品牌候选应链到别名卡");
+  assert.match(d3, /追溯：本批/);
+});
+
+test("证据包: 候选没有对应卡时明确写「需新写」，不装作链上了", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE,
+  });
+  assert.match(pack.files["D3-裁定记录.md"], /无对应卡，需新写/);
 });
