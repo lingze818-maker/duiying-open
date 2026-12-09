@@ -22,8 +22,9 @@ export const COLUMN_TEMPLATES = new Set(["general", "product_basic", "category_s
  * - model_lock：给了精确型号时，型号硬约束
  * - low_confidence_refuse：输入置信度低于阈值时，应当拒答而不是硬给推荐（阈值走 rule_args.min，缺省 0.5）
  * - require_exact_code：输入给了精确编码时，推荐码必须就是它
+ * - category_tendency：这一类「通常」选某品牌（倾向，不是约束；用 `tendencyFor` 查，不进违规判定）
  */
-export const COLUMN_RULES = new Set(["brand_pinned", "model_lock", "low_confidence_refuse", "require_exact_code"]);
+export const COLUMN_RULES = new Set(["brand_pinned", "model_lock", "low_confidence_refuse", "require_exact_code", "category_tendency"]);
 
 /** 规则参数与适用范围的格式：`k=v;k=v`（分号分隔，逗号留给品牌名这类值）。 */
 export function parseRuleArgs(raw) {
@@ -163,6 +164,7 @@ export function activeRuleCards(root, columnName, skip = SKIP_DIRS) {
       rule,
       args: parseRuleArgs(fm.get("rule_args")),
       appliesTo: parseRuleArgs(fm.get("applies_to")),
+      category: String(fm.get("category") ?? "").trim(),
     });
   }
   return out;
@@ -183,7 +185,28 @@ export function ruleApplies(appliesTo, context = {}) {
 }
 
 /**
- * 查根里全部的 MPM 匹配失败记录（`event: mpm_mismatch` 的知识条目）。 * 被人否决（rejected）也照样列出——记录是「发生过这件事」，审只是决定要不要动手处理。
+ * 查某个类目下的「倾向品牌」：`rule: category_tendency` 的卡，`rule_args.to` 就是倾向的那个品牌。
+ * 这是**倾向不是约束**——命中时只说明「这一类平时多选它」，不判违规、不参与 `checkRecommendation`。
+ * 卡的类目取自 `category` 字段或 `applies_to.category`；两者都没有就按不限类目处理（调用方传 category 为 null 时）。
+ * @returns {{ brand: string, path: string, category: string }[]}
+ */
+export function tendencyFor(root, columnName, category, skip = SKIP_DIRS) {
+  const want = String(category ?? "").trim();
+  const out = [];
+  for (const card of activeRuleCards(root, columnName, skip)) {
+    if (card.rule !== "category_tendency") continue;
+    const brand = String(card.args.to ?? "").trim();
+    if (!brand) continue;
+    const cardCategory = String(card.category ?? card.appliesTo.category ?? "").trim();
+    if (want && cardCategory && cardCategory !== want) continue;
+    out.push({ brand, path: card.path, category: cardCategory });
+  }
+  return out;
+}
+
+/**
+ * 查根里全部的 MPM 匹配失败记录（`event: mpm_mismatch` 的知识条目）。
+ * 被人否决（rejected）也照样列出——记录是「发生过这件事」，审只是决定要不要动手处理。
  * @returns {{ path: string, caseId: string, status: string }[]}
  */
 export function scanIssues(root, skip = SKIP_DIRS) {

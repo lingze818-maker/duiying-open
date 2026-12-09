@@ -10,7 +10,7 @@
  *   node scripts/knowledge-candidates.mjs --root <语料根> --decisions <决策.json> [--dry-run]
  *        [--channel knowledge] [--types name_synonym,same_item_code] [--min-cases 2] [--limit 20]
  *
- * 按类型挂键：别名卡挂 alias + exact，同物异码挂 recode，类目规则挂 category；
+ * 按类型挂键：别名卡挂 alias + exact，同物异码挂 recode，类目规则挂 category + category_tendency（倾向卡）；
  * 目标商品不在库里时不硬造关系，正文写明「暂未挂上目标」。
  *
  * 决策文件：{ "decisions": [ { case_id, input:{brand,name,category}, candidates:[码…],
@@ -76,9 +76,14 @@ function keysFor(c, idx) {
   const to = String(c.to ?? "").trim();
   if (c.type === "category_rule") {
     const cat = String(c.category ?? "").trim();
-    return cat
-      ? { extra: { category: cat }, linked: true, reason: "" }
-      : { extra: {}, linked: false, reason: "类目规则没有类目字段" };
+    if (!cat) return { extra: {}, linked: false, reason: "类目规则没有类目字段" };
+    const brand = String(c.to ?? "").trim();
+    // 类目规则是「倾向」不是「约束」：写成 category_tendency 卡，用 tendencyFor 查，不进违规判定。
+    return {
+      extra: { category: cat, ...(brand ? { rule: "category_tendency", rule_args: `to=${brand}` } : {}) },
+      linked: true,
+      reason: "",
+    };
   }
   if (c.type === "name_synonym" || c.type === "brand_alias") {
     const target = idx.byTitle.get(to) ?? idx.byCode.get(to.toLowerCase()) ?? "";

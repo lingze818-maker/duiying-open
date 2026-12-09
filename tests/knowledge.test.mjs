@@ -230,6 +230,8 @@ test("知识候选: 按类型挂键——别名卡挂 alias+exact、同物异码
   assert.equal(byType.category_rule.linked, true, byType.category_rule.reason);
   const rule = fs.readFileSync(byType.category_rule.file, "utf8");
   assert.match(rule, /^category: 润滑油$/m);
+  assert.match(rule, /^rule: category_tendency$/m, "类目规则写成倾向卡");
+  assert.match(rule, /^rule_args: to=乙牌$/m);
 });
 
 test("知识候选: 目标不在库里时不硬造关系，正文写明暂未挂上，草稿照写", () => {
