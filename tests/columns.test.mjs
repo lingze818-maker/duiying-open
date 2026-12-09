@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   validateColumns, columnForCategory, activeRules, activeRuleCards, ruleApplies,
-  checkRecommendation, scanIssues, COLUMN_RULES, parseRuleArgs,
+  tendencyFor, checkRecommendation, scanIssues, COLUMN_RULES, parseRuleArgs,
 } from "../engine/columns.mjs";
 import { ingest, restoreSnapshot } from "../engine/ingest.mjs";
 import { search } from "../engine/core.mjs";
@@ -68,7 +68,7 @@ test("栏目: 配置校验一次看全——缺人、重名、模板不认识、
 
   assert.equal(validateColumns([column()], AUTHZ).ok, true, "合法配置要过");
   assert.equal(validateColumns([column({ rules: ["no_such_rule"] })], AUTHZ).ok, false, "规则受控");
-  assert.deepEqual([...COLUMN_RULES].sort(), ["brand_pinned", "low_confidence_refuse", "model_lock", "require_exact_code"]);
+  assert.deepEqual([...COLUMN_RULES].sort(), ["brand_pinned", "category_tendency", "low_confidence_refuse", "model_lock", "require_exact_code"]);
 });
 
 test("栏目: 类目精确匹配优先，再 * 兜底，都没有就 null（不猜）", () => {
@@ -225,6 +225,32 @@ test("回填: 按已有类目找栏目；没类目或不匹配的记 skipped，�
   assert.match(md, /^column: 工具栏$/m);
   assert.match(md, /^column_template: product_basic$/m);
   assert.match(md, /^backfill_status: done$/m);
+});
+
+test("规则卡: 类目倾向能查出来，但不进违规判定——倾向不是约束", () => {
+  const root = tmp();
+  put(root, "knowledge/tend-1.md", [
+    "---", "entry_kind: knowledge", "review_status: approved", "column: 通用商品栏目",
+    "category: 虚构类目甲", "rule: category_tendency", "rule_args: to=乙牌", "---", "",
+    "# 类目倾向", "", "这一类通常选乙牌。", "",
+  ].join("\n"));
+  put(root, "knowledge/tend-2.md", [
+    "---", "entry_kind: knowledge", "review_status: approved", "column: 通用商品栏目",
+    "category: 虚构类目乙", "rule: category_tendency", "rule_args: to=丙牌", "---", "",
+    "# 另一类", "", "另一类通常选丙牌。", "",
+  ].join("\n"));
+
+  const hits = tendencyFor(root, "通用商品栏目", "虚构类目甲");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].brand, "乙牌");
+  assert.equal(tendencyFor(root, "通用商品栏目", "虚构类目乙")[0].brand, "丙牌");
+  assert.equal(tendencyFor(root, "通用商品栏目", "不存在的类目").length, 0);
+
+  // 倾向出现在生效规则集合里，但 checkRecommendation 不因它判违规。
+  const rules = activeRules(root, "通用商品栏目");
+  assert.equal(rules.has("category_tendency"), true);
+  const r = checkRecommendation({ rules, input: { category: "虚构类目甲" }, recommendation: { brand: "丁牌" } });
+  assert.equal(r.ok, true, "选了别的牌子不算违规，只是偏离倾向");
 });
 
 test("规则卡: 参数与适用范围——能解析、能带出、逐项比对", () => {
