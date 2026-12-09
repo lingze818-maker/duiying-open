@@ -200,3 +200,61 @@ test("知识候选: 同类多条且计数相同时也能排序（真实数据会
   const again = extractKnowledgeCandidates([mk("Q1", "油一号", "油甲"), mk("Q2", "油二号", "油乙")]);
   assert.deepEqual(again.map(c => c.key), out.map(c => c.key));
 });
+
+/** 造一个带商品条目的根：码 C009，标题就是「液压油 46#」。 */
+function rootWithProduct() {
+  const root = tmp();
+  const abs = path.join(root, "products/009.md");
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, "---\nentry_kind: product\nmaterial_code: C009\n---\n\n# 液压油 46#\n\n商品事实。\n", "utf8");
+  return root;
+}
+
+test("知识候选: 按类型挂键——别名卡挂 alias+exact、同物异码挂 recode、类目规则挂 category", () => {
+  const root = rootWithProduct();
+  const r = writeCandidates({ root, decisions: decisionsFixture() });
+  const byType = {};
+  for (const w of r.written) byType[w.candidate.type] = w;
+
+  assert.equal(byType.name_synonym.linked, true, byType.name_synonym.reason);
+  const sym = fs.readFileSync(byType.name_synonym.file, "utf8");
+  assert.match(sym, /^alias: 液压油 46号$/m);
+  assert.match(sym, /^relation_type: exact$/m);
+  assert.match(sym, /^relation_target: products\/009\.md$/m);
+
+  assert.equal(byType.same_item_code.linked, true, byType.same_item_code.reason);
+  const code = fs.readFileSync(byType.same_item_code.file, "utf8");
+  assert.match(code, /^relation_type: recode$/m);
+  assert.match(code, /^relation_target: products\/009\.md$/m);
+
+  assert.equal(byType.category_rule.linked, true, byType.category_rule.reason);
+  const rule = fs.readFileSync(byType.category_rule.file, "utf8");
+  assert.match(rule, /^category: 润滑油$/m);
+});
+
+test("知识候选: 目标不在库里时不硬造关系，正文写明暂未挂上，草稿照写", () => {
+  const root = tmp(); // 空根：没有任何商品条目
+  const r = writeCandidates({ root, decisions: decisionsFixture() });
+  const sym = r.written.find(w => w.candidate.type === "name_synonym");
+  assert.equal(sym.linked, false);
+  assert.match(sym.reason, /不在库里/);
+  const md = fs.readFileSync(sym.file, "utf8");
+  assert.match(md, /暂未挂上目标/);
+  assert.equal(/^relation_target:/m.test(md), false, "挂不上就不写关系目标");
+  assert.match(md, /^entry_kind: knowledge$/m);
+  assert.match(md, /^review_status: draft$/m);
+});
+
+test("知识候选: 可按类型、影响面筛选，也可限量；筛选后只写选中的", () => {
+  const root = rootWithProduct();
+  const only = writeCandidates({ root, decisions: decisionsFixture(), types: ["category_rule"], dryRun: true });
+  assert.equal(only.total, 1);
+  assert.equal(only.written[0].candidate.type, "category_rule");
+
+  const bigOnly = writeCandidates({ root, decisions: decisionsFixture(), minCases: 3, dryRun: true });
+  assert.ok(bigOnly.total >= 1);
+  assert.equal(bigOnly.written.every(w => w.candidate.cases.length >= 3), true);
+
+  const limited = writeCandidates({ root, decisions: decisionsFixture(), limit: 2, dryRun: true });
+  assert.equal(limited.total, 2);
+});
