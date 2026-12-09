@@ -1,0 +1,108 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { buildDeliveryPack, writeDeliveryPack, pickRulings } from "../scripts/delivery-pack.mjs";
+
+const VERSION = { workflow: "wf-1", knowledge: "k-1", product: "p-1", run_at: "2026-12-09T16:00" };
+
+function tmp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "duiying-pack-"));
+}
+
+function put(root, rel, body) {
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, body, "utf8");
+}
+
+function corpus(root, truthRoot) {
+  put(root, "products/001.md", "---\nentry_kind: product\nmaterial_code: C001\nconfirmed: true\n---\n\n# 商品一\n\n内容。\n");
+  put(root, "products/002.md", "---\nentry_kind: product\nmaterial_code: C002\n---\n\n# 商品二\n\n内容。\n");
+  put(root, "knowledge/k1.md", "---\nentry_kind: knowledge\nreview_status: approved\ncolumn: 通用栏\n---\n\n# 知识一\n\n规则。\n");
+  put(truthRoot, "A.md", "---\nentry_kind: truth\ncase_id: A\ntruth_code: C001\ninput: 甲类物料\n---\n\n# A\n");
+  put(truthRoot, "B.md", "---\nentry_kind: truth\ncase_id: B\ntruth_code: C002\ninput: 乙类物料\n---\n\n# B\n");
+}
+
+const RUNS = [
+  { case_id: "A", candidates: ["C001", "X9"], state: "success_with_candidates" },
+  { case_id: "B", candidates: ["X9", "Y9"], state: "success_with_candidates" },
+];
+
+/** 一条品牌冲突、一条同物异码。 */
+const DECISIONS = [
+  { case_id: "A", input: { brand: "甲牌", name: "甲类" }, candidates: ["C009", "C001"], selected: "C001", selected_facts: { brand: "乙牌", name: "甲类" } },
+  { case_id: "B", input: { brand: "", name: "乙类" }, candidates: ["C008", "C002"], selected: "C002", corrected_from: "C008", selected_facts: { brand: "", name: "乙类" } },
+];
+
+const COLUMNS = [{ name: "通用栏", template: "product_basic", contributors: ["zhang"], reviewers: ["wiki"], category: "*" }];
+const WORKSPACE = { users: { zhang: {}, wiki: {} }, groups: [] };
+
+test("证据包: 给全输入时四条基准都完成，六个文件齐", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, taskMap: { A: "TASK-001" },
+  });
+  assert.deepEqual(Object.keys(pack.files).sort(), ["00-README.md", "D1-任务贯通.md", "D2-回归表.md", "D3-裁定记录.md", "D4-栏目说明.md", "metrics.md"]);
+  assert.equal(pack.status.D1, "ok");
+  assert.equal(pack.status.D2, "ok");
+  assert.equal(pack.status.D3, "ok");
+  assert.equal(pack.status.D4, "ok");
+
+  assert.match(pack.files["00-README.md"], /D1 任务贯通 \| 完成/);
+  assert.match(pack.files["D1-任务贯通.md"], /TASK-001/);
+  assert.match(pack.files["D2-回归表.md"], /同物/);
+  assert.match(pack.files["D2-回归表.md"], /编码/);
+  assert.match(pack.files["D3-裁定记录.md"], /品牌冲突/);
+  assert.match(pack.files["D3-裁定记录.md"], /同物异码/);
+  assert.match(pack.files["D3-裁定记录.md"], /甲牌/);
+  assert.match(pack.files["D4-栏目说明.md"], /通用栏/);
+  assert.match(pack.files["D4-栏目说明.md"], /校验通过/);
+  assert.match(pack.files["metrics.md"], /合计 14 条/);
+});
+
+test("证据包: 缺决策、栏目、任务号时仍出骨架，把缺口写明而不是假装完成", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({ root, truthRoot, runs: RUNS, version: VERSION });
+  assert.equal(pack.status.D1, "partial", "没有任务号 → 部分");
+  assert.equal(pack.status.D3, "missing");
+  assert.equal(pack.status.D4, "missing");
+  assert.match(pack.files["D1-任务贯通.md"], /交接包未给工作流 ID/);
+  assert.match(pack.files["D3-裁定记录.md"], /缺口：决策记录里没有这一类样例/);
+  assert.match(pack.files["D4-栏目说明.md"], /缺口：没给 `--columns`/);
+});
+
+test("证据包: 只给一类裁定时是部分完成，缺的那条明说", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION, decisions: [DECISIONS[0]], columns: COLUMNS, workspace: WORKSPACE,
+  });
+  assert.equal(pack.status.D3, "partial");
+  assert.match(pack.files["00-README.md"], /部分（只有一条）/);
+});
+
+test("证据包: 写盘后文件都在，内容可读", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({ root, truthRoot, runs: RUNS, version: VERSION, decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, taskMap: { A: "T1" } });
+  const out = path.join(root, "pack");
+  const written = writeDeliveryPack(pack, out);
+  assert.equal(written.length, 6);
+  for (const f of written) assert.ok(fs.readFileSync(f, "utf8").length > 50, f);
+});
+
+test("证据包: 裁定挑选按类型分开，同一批决策能各挑一条", () => {
+  const { brand, recode } = pickRulings(DECISIONS);
+  assert.equal(brand.caseId, "A");
+  assert.equal(recode.caseId, "B");
+  assert.equal(pickRulings([]).brand, null);
+});
