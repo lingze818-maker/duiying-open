@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  validateColumns, columnForCategory, activeRules, checkRecommendation, scanIssues, COLUMN_RULES,
+  validateColumns, columnForCategory, activeRules, activeRuleCards, ruleApplies,
+  checkRecommendation, scanIssues, COLUMN_RULES, parseRuleArgs,
 } from "../engine/columns.mjs";
 import { ingest, restoreSnapshot } from "../engine/ingest.mjs";
 import { search } from "../engine/core.mjs";
@@ -67,7 +68,7 @@ test("栏目: 配置校验一次看全——缺人、重名、模板不认识、
 
   assert.equal(validateColumns([column()], AUTHZ).ok, true, "合法配置要过");
   assert.equal(validateColumns([column({ rules: ["no_such_rule"] })], AUTHZ).ok, false, "规则受控");
-  assert.deepEqual([...COLUMN_RULES].sort(), ["brand_pinned", "model_lock"]);
+  assert.deepEqual([...COLUMN_RULES].sort(), ["brand_pinned", "low_confidence_refuse", "model_lock", "require_exact_code"]);
 });
 
 test("栏目: 类目精确匹配优先，再 * 兜底，都没有就 null（不猜）", () => {
@@ -224,4 +225,72 @@ test("回填: 按已有类目找栏目；没类目或不匹配的记 skipped，�
   assert.match(md, /^column: 工具栏$/m);
   assert.match(md, /^column_template: product_basic$/m);
   assert.match(md, /^backfill_status: done$/m);
+});
+
+test("规则卡: 参数与适用范围——能解析、能带出、逐项比对", () => {
+  assert.deepEqual(parseRuleArgs("min=0.6;allowed=甲牌,乙牌"), { min: "0.6", allowed: "甲牌,乙牌" });
+  assert.deepEqual(parseRuleArgs("不是键值对"), {}, "解析不出键值对就是空");
+  assert.deepEqual(parseRuleArgs(""), {});
+
+  const root = tmp();
+  put(root, "knowledge/rule1.md", [
+    "---", "entry_kind: knowledge", "review_status: approved", "column: 通用商品栏目",
+    "rule: low_confidence_refuse", "rule_args: min=0.6", "applies_to: category=虚构类目甲", "---", "",
+    "# 低置信拒答", "", "低于 0.6 应拒答。", "",
+  ].join("\n"));
+  const cards = activeRuleCards(root, "通用商品栏目");
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].rule, "low_confidence_refuse");
+  assert.equal(cards[0].args.min, "0.6");
+  assert.deepEqual(cards[0].appliesTo, { category: "虚构类目甲" });
+  assert.equal(ruleApplies(cards[0].appliesTo, { category: "虚构类目甲" }), true);
+  assert.equal(ruleApplies(cards[0].appliesTo, { category: "虚构类目乙" }), false);
+  assert.equal(ruleApplies(cards[0].appliesTo, {}), false, "场景没给这个维度 → 不适用，不替人放宽");
+  assert.equal(ruleApplies({}, {}), true, "不限条件 → 恒适用");
+});
+
+test("规则卡: 低置信应拒答；阈值可被 rule_args.min 覆盖", () => {
+  const rules = new Set(["low_confidence_refuse"]);
+  const bad = checkRecommendation({ rules, input: { confidence: 0.3 }, recommendation: { code: "C001" } });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.violations[0].rule, "low_confidence_refuse");
+  assert.equal(checkRecommendation({ rules, input: { confidence: 0.8 }, recommendation: { code: "C001" } }).ok, true);
+  assert.equal(checkRecommendation({ rules, input: { confidence: 0.3 }, recommendation: {} }).ok, true, "拒答本身合规");
+  assert.equal(checkRecommendation({
+    rules, ruleArgs: { low_confidence_refuse: { min: "0.2" } },
+    input: { confidence: 0.3 }, recommendation: { code: "C001" },
+  }).ok, true, "阈值 0.2 时 0.3 不该拦");
+});
+
+test("规则卡: 要求精确编码时，推荐码必须就是它", () => {
+  const rules = new Set(["require_exact_code"]);
+  const bad = checkRecommendation({ rules, input: { exact_code: "C001" }, recommendation: { code: "C002" } });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.violations[0].rule, "require_exact_code");
+  assert.equal(checkRecommendation({ rules, input: { exact_code: "C001" }, recommendation: { code: "c001 " } }).ok, true, "大小写与空白不算换码");
+  assert.equal(checkRecommendation({ rules, input: {}, recommendation: { code: "C002" } }).ok, true, "没给编码不判");
+});
+
+test("规则卡: 写入接口要求参数挂在规则上，格式错了拒绝且不写库", () => {
+  const root = tmp();
+  const base = ingest({ root, channel: "zcode", summary: "底卡", content: "底。" });
+  assert.ok(base.file, base.error);
+
+  const noRule = ingest({ root, channel: "zcode", summary: "只有参数", content: "x", rule_args: "min=0.5" });
+  assert.ok(noRule.error);
+  assert.match(noRule.error, /要挂在一条规则上/);
+
+  const badFmt = ingest({ root, channel: "zcode", summary: "格式错", content: "x", entry_kind: "knowledge", rule: "low_confidence_refuse", rule_args: "不是键值对" });
+  assert.ok(badFmt.error);
+  assert.match(badFmt.error, /格式是 k=v;k=v/);
+
+  const ok = ingest({
+    root, channel: "zcode", summary: "规则卡", content: "低于阈值拒答。",
+    entry_kind: "knowledge", rule: "low_confidence_refuse",
+    rule_args: "min=0.6", applies_to: "category=虚构类目甲",
+  });
+  assert.ok(ok.file, ok.error);
+  const md = fs.readFileSync(ok.file, "utf8");
+  assert.match(md, /^rule_args: min=0\.6$/m);
+  assert.match(md, /^applies_to: category=虚构类目甲$/m);
 });

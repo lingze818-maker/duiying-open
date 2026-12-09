@@ -27,7 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { refreshIndexIfPresent } from "./candidate-recall.mjs";
 import { RELATION_TYPES, REVIEW_STATUSES, reviewStatusOf, canTransitionReview, parseFrontmatter } from "./lib.mjs";
-import { COLUMN_RULES } from "./columns.mjs";
+import { COLUMN_RULES, parseRuleArgs } from "./columns.mjs";
 
 /** POSIX 上 path.isAbsolute 不认 Windows 盘符，会把 D:/笔记.md 误判成相对路径。 */
 function isAbsolutePath(p) {
@@ -523,6 +523,18 @@ export function ingest(p) {
   }
   if (ruleRaw && !entryKind) entryKind = "knowledge";
   const columnRaw = String(p.column ?? "").trim().replace(/[\r\n]+/g, " ");
+  // 规则参数与适用范围：格式 `k=v;k=v`；必须挂在规则上，不单独存在。
+  const ruleArgsRaw = String(p.rule_args ?? "").trim().replace(/[\r\n]+/g, " ");
+  const appliesRaw = String(p.applies_to ?? "").trim().replace(/[\r\n]+/g, " ");
+  if ((ruleArgsRaw || appliesRaw) && !ruleRaw) {
+    return { error: "规则参数（rule_args）与适用范围（applies_to）要挂在一条规则上：先给 rule。这次什么也没写" };
+  }
+  for (const [label, raw] of [["rule_args", ruleArgsRaw], ["applies_to", appliesRaw]]) {
+    if (raw && Object.keys(parseRuleArgs(raw)).length === 0) {
+      // 解析不出任何键值对说明格式错了，别把它静默写成一行垃圾。
+      return { error: `${label} 的格式是 k=v;k=v（分号分隔），收到的是「${raw}」。这次什么也没写` };
+    }
+  }
   let relationTarget = null;
   if (relationType) {
     // 关系只写在知识条目上；没写性质时缺省就是 knowledge。
@@ -589,7 +601,9 @@ export function ingest(p) {
   }
   if (p.event) lines.push(`event: ${safeSegment(p.event, 40).replace(/-/g, "_")}`);
   if (columnRaw) lines.push(`column: ${columnRaw}`); // 栏目归属（规格 2.6）：配置侧校验栏目名与必填人
-  if (ruleRaw) lines.push(`rule: ${ruleRaw}`); // 规则卡：brand_pinned / model_lock
+  if (ruleRaw) lines.push(`rule: ${ruleRaw}`); // 规则卡：brand_pinned / model_lock / low_confidence_refuse / require_exact_code
+  if (ruleArgsRaw) lines.push(`rule_args: ${ruleArgsRaw}`); // 规则参数：min=0.5;allowed=甲牌
+  if (appliesRaw) lines.push(`applies_to: ${appliesRaw}`); // 适用范围：category=某类;brand=某牌（空=不限）
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
   if (oldEntry) lines.push(`corrects: ${oldEntry.rel}`);
   lines.push("---", "", `# ${title}`, "");
