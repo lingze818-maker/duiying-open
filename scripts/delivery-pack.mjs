@@ -23,7 +23,7 @@ import { evaluate, renderReport } from "./acceptance-dry-run.mjs";
 import { buildMetrics, renderMetrics } from "./metrics-report.mjs";
 import { scanKnowledge } from "./weekly-report.mjs";
 import { readColumnsConfig, validateColumns, columnForCategory, scanIssues } from "../engine/columns.mjs";
-import { extractKnowledgeCandidates, describeCandidate } from "../engine/knowledge.mjs";
+import { extractKnowledgeCandidates, describeCandidate, normalizeTerm } from "../engine/knowledge.mjs";
 import { walkMarkdown, readFrontmatterOnly, resolvedRoot, SKIP_DIRS } from "../engine/scan.mjs";
 import { reviewStatusOf } from "../engine/lib.mjs";
 
@@ -57,20 +57,60 @@ export function pickRulings(decisions = []) {
   return { brand, recode };
 }
 
-/** 扫根里知识卡的栏目归属分布。 */
-function columnTally(root, exclude) {
+/**
+ * 一次扫根，建好 D3 与 D4 都要用的索引：
+ * 别名 → 卡、类目 → 卡、物料码 → 卡，外加栏目分布。只收 `entry_kind: knowledge`。
+ */
+function scanKnowledgeIndex(root, exclude) {
   const skip = exclude ? new Set([...SKIP_DIRS, ...exclude]) : SKIP_DIRS;
   const rootFwd = resolvedRoot(root);
-  const out = { total: 0, byColumn: new Map(), noColumn: 0 };
+  const byAlias = new Map();
+  const byCategory = new Map();
+  const byCode = new Map();
+  const knowledge = [];
+  const columns = { total: 0, byColumn: new Map(), noColumn: 0 };
   for (const file of walkMarkdown(rootFwd, skip)) {
     const fm = readFrontmatterOnly(file);
     if (String(fm.get("entry_kind") ?? "").trim().toLowerCase() !== "knowledge") continue;
-    out.total += 1;
+    const rel = String(file).replace(/\\/g, "/").replace(rootFwd + "/", "");
+    const item = { path: rel, status: reviewStatusOf(fm), fm };
+    knowledge.push(item);
+    columns.total += 1;
     const col = String(fm.get("column") ?? "").trim();
-    if (col) out.byColumn.set(col, (out.byColumn.get(col) ?? 0) + 1);
-    else out.noColumn += 1;
+    if (col) columns.byColumn.set(col, (columns.byColumn.get(col) ?? 0) + 1);
+    else columns.noColumn += 1;
+
+    const aliases = String(fm.get("alias") ?? "").split(/[,，、]/).map(s => s.trim()).filter(Boolean);
+    for (const a of aliases) {
+      const key = normalizeTerm(a);
+      if (key && !byAlias.has(key)) byAlias.set(key, item);
+    }
+    const cat = String(fm.get("category") ?? "").trim();
+    if (cat) {
+      if (!byCategory.has(cat)) byCategory.set(cat, []);
+      byCategory.get(cat).push(item);
+    }
+    const code = String(fm.get("material_code") ?? fm.get("code") ?? "").trim().toLowerCase();
+    if (code && !byCode.has(code)) byCode.set(code, item);
   }
-  return out;
+  return { knowledge, byAlias, byCategory, byCode, columns };
+}
+
+/**
+ * 候选 → 根里的卡。找到就给路径与审核状态，没找到就是「需新写」。
+ * 只按候选自己的键去比对（别名对别名、类目对类目、码对码），不模糊匹配。
+ */
+function cardsForCandidate(c, index) {
+  if (c.type === "brand_alias" || c.type === "name_synonym") {
+    return [...new Set([index.byAlias.get(normalizeTerm(c.from)), index.byAlias.get(normalizeTerm(c.to))].filter(Boolean))];
+  }
+  if (c.type === "same_item_code") {
+    return [...new Set([index.byCode.get(normalizeTerm(c.to)), index.byCode.get(normalizeTerm(c.from))].filter(Boolean))];
+  }
+  if (c.type === "category_rule") {
+    return index.byCategory.get(String(c.category ?? "").trim()) ?? [];
+  }
+  return [];
 }
 
 /**
@@ -85,7 +125,8 @@ export function buildDeliveryPack(p = {}) {
   const rulings = pickRulings(decisions);
   const columnsCfg = Array.isArray(columns) ? columns : null;
   const colCheck = columnsCfg ? validateColumns(columnsCfg, workspace ?? {}) : null;
-  const tally = columnTally(root, exclude);
+  const index = scanKnowledgeIndex(root, exclude);
+  const tally = index.columns;
   const issues = scanIssues(root, exclude ? new Set([...SKIP_DIRS, ...exclude]) : SKIP_DIRS);
   const candidates = extractKnowledgeCandidates(decisions ?? []);
 
@@ -147,6 +188,10 @@ export function buildDeliveryPack(p = {}) {
       if (kind === "brand") return c.type === "brand_alias" && c.from === d.inputBrand;
       return c.type === "same_item_code" && (c.from === (d.correctedFrom || d.candidates[0]) || c.to === d.selected);
     });
+    const linked = rel.map(c => ({ cand: c, cards: cardsForCandidate(c, index) }));
+    const cardLine = linked.length
+      ? linked.map(x => `${cell(describeCandidate(x.cand))} → ${x.cards.length ? x.cards.map(k => `${k.path}（${k.status}）`).join("、") : "无对应卡，需新写"}`).join("<br/>")
+      : "—";
     return [
       `### ${title}`,
       "",
@@ -158,6 +203,7 @@ export function buildDeliveryPack(p = {}) {
       `| 采购选码 | ${cell(d.correctedFrom ? d.correctedFrom + " → " + d.selected : d.selected)} |`,
       `| 选码事实 | ${cell([d.selectedBrand, d.selectedName].filter(Boolean).join(" / ") || "—")} |`,
       `| 知识候选 | ${rel.length ? rel.map(c => cell(describeCandidate(c))).join("；") : "未产出（证据不足或类型不匹配）"} |`,
+      `| 对应知识卡 | ${cardLine} |`,
       "",
     ];
   };
@@ -169,6 +215,7 @@ export function buildDeliveryPack(p = {}) {
     ...rulingBlock("一 · 品牌冲突", rulings.brand, "brand"),
     ...rulingBlock("二 · 同物异码", rulings.recode, "recode"),
     `知识卡现状：${knowledge.knowledgeTotal} 张，生效 ${knowledge.statuses.approved}、草稿 ${knowledge.statuses.draft}、待人审 ${knowledge.statuses.pending}、否掉 ${knowledge.statuses.rejected}、已作废 ${knowledge.statuses.expired}。`,
+    `追溯：本批 ${candidates.length} 条知识候选里 ${candidates.filter(c => cardsForCandidate(c, index).length).length} 条已有对应卡、${candidates.filter(c => !cardsForCandidate(c, index).length).length} 条需新写（按候选的键与卡上的别名／类目／物料码比对，不做模糊匹配）。`,
     "",
   ].join("\n");
 
