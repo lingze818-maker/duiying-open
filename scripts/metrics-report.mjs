@@ -17,7 +17,7 @@
  *   node scripts/metrics-report.mjs --root <语料根> --truth <真值根> --runs <跑批.json> \
  *        --version '{"workflow":"…","knowledge":"…","product":"…","run_at":"…"}' \
  *        [--before <前一批.json>] [--ingest-log <勘误日志.json>] [--timings <计时.json>] \
- *        [--config <workspace.json>] [--json] [--report <out.md>]
+ *        [--config <workspace.json>] [--strata <分组表.json>] [--json] [--report <out.md>]
  */
 import fs from "node:fs";
 import { evaluate } from "./acceptance-dry-run.mjs";
@@ -93,7 +93,7 @@ const pct = (a, b) => (b ? `${a}/${b}` : `${a}/0`);
  * @param {string[]} [p.exclude] 排除目录
  */
 export function buildMetrics(p = {}) {
-  const { root, truthRoot, runs, version, before, ingestLog, timings, config, p95Target, exclude } = p;
+  const { root, truthRoot, runs, version, before, ingestLog, timings, config, p95Target, exclude, strata } = p;
   const evaluation = evaluate({ truthRoot, runs, version });
   const knowledge = scanKnowledge({ root, exclude });
   const { byCode, relSet, entries } = scanEntries(root, exclude);
@@ -195,7 +195,64 @@ export function buildMetrics(p = {}) {
     total: evaluation.total,
     items,
     summary: summarize(items),
+    strata: strataRows(evaluation, strata),
   };
+}
+
+/** 分组的两种写法都收：{组名: [case_id…]} 或 {case_id: 组名}。 */
+function normalizeStrata(strata) {
+  if (!strata || typeof strata !== "object") return null;
+  const groups = new Map();
+  const entries = Object.entries(strata);
+  const isCaseFirst = entries.length > 0 && entries.every(([, v]) => typeof v === "string");
+  if (isCaseFirst) {
+    for (const [caseId, group] of entries) {
+      if (!groups.has(group)) groups.set(group, new Set());
+      groups.get(group).add(caseId);
+    }
+  } else {
+    for (const [group, ids] of entries) {
+      if (!Array.isArray(ids)) continue;
+      groups.set(group, new Set(ids.map(String)));
+    }
+  }
+  return groups.size ? groups : null;
+}
+
+/**
+ * 按调用方给的分组把召回组拆开看：每组各自算同物 Top1/Top5、覆盖率、未进池率。
+ * 分组由调用方提供——仓内不认任何业务字段名；没分到组的用例单列一行，不硬塞进任何一组。
+ * @returns {{ name: string, cases: number, top1: object, top5: object, coverage: object, notInPool: object }[]|null}
+ */
+export function strataRows(evaluation, strata) {
+  const groups = normalizeStrata(strata);
+  if (!groups) return null;
+  const known = new Set(evaluation.rows.map(r => r.case_id));
+  const assigned = new Set();
+  const row = (name, rows) => {
+    const eligible = rows.filter(r => r.strict_eligible);
+    const withCand = rows.filter(r => r.state !== "system_failed").length;
+    return {
+      name,
+      cases: rows.length,
+      top1: { hit: eligible.filter(r => r.same_item_hit_top1).length, total: eligible.length },
+      top5: { hit: eligible.filter(r => r.same_item_hit_top5).length, total: eligible.length },
+      coverage: { hit: withCand, total: rows.length },
+      notInPool: { hit: eligible.filter(r => r.same_item_rank == null).length, total: eligible.length },
+    };
+  };
+  const out = [];
+  for (const [name, ids] of groups) {
+    const rows = evaluation.rows.filter(r => ids.has(r.case_id));
+    for (const r of rows) assigned.add(r.case_id);
+    out.push(row(name, rows));
+  }
+  const rest = evaluation.rows.filter(r => !assigned.has(r.case_id));
+  if (rest.length) out.push(row("未分组", rest));
+  // 分组里写了不存在的用例号时，别装作分到了——返回一个可核对的提示。
+  const unknown = [...groups.values()].flatMap(s => [...s]).filter(id => !known.has(id));
+  if (unknown.length) out.unknown = unknown;
+  return out;
 }
 
 export function summarize(items) {
@@ -233,6 +290,19 @@ export function renderMetrics(report) {
   lines.push("");
   lines.push(`合计 ${s.total} 条：达标 ${s.pass} · 未达标 ${s.fail} · 记录 ${s.info} · 缺数据 ${s.noData}。`);
   lines.push("");
+  if (Array.isArray(report.strata) && report.strata.length) {
+    lines.push("### 分层召回（分组由调用方提供）", "");
+    lines.push("| 分组 | 用例 | 同物 Top1 | 同物 Top5 | 覆盖率 | 未进池 |");
+    lines.push("|---|---|---|---|---|---|");
+    const line = (o) => `${o.hit}/${o.total}${o.total ? `（${((o.hit / o.total) * 100).toFixed(1)}%）` : ""}`;
+    for (const g of report.strata) {
+      lines.push(`| ${g.name} | ${g.cases} | ${line(g.top1)} | ${line(g.top5)} | ${line(g.coverage)} | ${line(g.notInPool)} |`);
+    }
+    if (report.strata.unknown?.length) {
+      lines.push("", `分组里有 ${report.strata.unknown.length} 个用例号在跑批里找不到：${report.strata.unknown.slice(0, 5).join("、")}${report.strata.unknown.length > 5 ? " 等" : ""}。`);
+    }
+    lines.push("");
+  }
   return lines.join("\n");
 }
 
@@ -267,9 +337,11 @@ async function main() {
   const timings = timingsFile ? (() => { const p = readJson(timingsFile, "计时"); return Array.isArray(p) ? p : p?.timings; })() : null;
   const configFile = arg("--config");
   const config = configFile ? readJson(configFile, "权限表") : null;
+  const strataFile = arg("--strata");
+  const strata = strataFile ? readJson(strataFile, "分组表") : null;
 
   const report = buildMetrics({
-    root, truthRoot, runs, version, before, ingestLog, timings, config,
+    root, truthRoot, runs, version, before, ingestLog, timings, config, strata,
     p95Target: arg("--p95") ? Number(arg("--p95")) : undefined,
   });
   if (process.argv.includes("--json")) {

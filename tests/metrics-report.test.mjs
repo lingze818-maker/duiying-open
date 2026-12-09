@@ -138,3 +138,47 @@ test("指标: 给了勘误日志、计时与权限表就真算；权限泄漏会
   assert.equal(item(r, "L2").status, "info");
   assert.equal(item(r, "L2").value, 0);
 });
+
+test("分层: 按调用方给的组拆开算召回，未分到组的单列，不硬塞", () => {
+  const root = tmp();
+  corpus(root); truth(path.join(root, "_truth"));
+  // A 命中 Top1、B 未进池；把 A 分到「一类」，B 不分组
+  const r = buildMetrics({
+    root, truthRoot: path.join(root, "_truth"), runs: RUNS, version: VERSION,
+    strata: { 一类: ["A"] },
+  });
+  assert.ok(Array.isArray(r.strata));
+  const first = r.strata.find(g => g.name === "一类");
+  assert.equal(first.cases, 1);
+  assert.deepEqual(first.top1, { hit: 1, total: 1 });
+  assert.deepEqual(first.notInPool, { hit: 0, total: 1 });
+  const rest = r.strata.find(g => g.name === "未分组");
+  assert.equal(rest.cases, 1, "B 单列，不塞进「一类」");
+  assert.deepEqual(rest.top5, { hit: 0, total: 1 });
+
+  const md = renderMetrics(r);
+  assert.match(md, /分层召回/);
+  assert.match(md, /未分组/);
+});
+
+test("分层: 两种写法都收；分组里写了不存在的用例号会提示", () => {
+  const root = tmp();
+  corpus(root); truth(path.join(root, "_truth"));
+  const byCase = buildMetrics({ root, truthRoot: path.join(root, "_truth"), runs: RUNS, version: VERSION, strata: { A: "一类", B: "一类" } });
+  const g = byCase.strata.find(x => x.name === "一类");
+  assert.equal(g.cases, 2);
+  assert.equal(byCase.strata.some(x => x.name === "未分组"), false, "全分完了就没有未分组行");
+
+  const withGhost = buildMetrics({ root, truthRoot: path.join(root, "_truth"), runs: RUNS, version: VERSION, strata: { 一类: ["A", "不存在"] } });
+  assert.deepEqual(withGhost.strata.unknown, ["不存在"]);
+  assert.match(renderMetrics(withGhost), /找不到/);
+});
+
+test("分层: 不给分组时输出与原来一致", () => {
+  const root = tmp();
+  corpus(root); truth(path.join(root, "_truth"));
+  const r = base(root);
+  assert.equal(r.strata, null);
+  const md = renderMetrics(r);
+  assert.equal(md.includes("分层召回"), false);
+});
