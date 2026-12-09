@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+/**
+ * scripts/delivery-pack.mjs — 交付证据包（D1–D4 骨架 + 能跑的部分真跑）。
+ *
+ * 四条基准（交接说明 §5）里，哪些现在能出真数、哪些还缺现场输入，一次说清：
+ * - D2 回归表：直接 `renderReport(evaluate(...))`——不重算；
+ * - D3 裁定记录：从决策记录里挑一条品牌冲突、一条同物异码，串「输入 → Top5 → 选码 →
+ *   知识候选」，链到根里的卡与审核状态；
+ * - D4 栏目说明：栏目配置校验 + 知识卡状态 + 栏目归属 + MPM 异常（复用 columns.mjs）；
+ * - D1 任务贯通：给 `--task-map`（case_id → 任务号/工作流 ID）才串得起来，没给就写明缺什么。
+ * 另附 metrics.md（复用 metrics-report）。
+ *
+ * 证据包只留聚合与结论，不留原文；含真实数据的包写在仓外。
+ *
+ *   node scripts/delivery-pack.mjs --root <语料根> --truth <真值根> --runs <跑批.json> \
+ *        --version '{"workflow":"…","knowledge":"…","product":"…","run_at":"…"}' \
+ *        [--decisions <决策.json>] [--columns <columns.json>] [--workspace <workspace.json>] \
+ *        [--task-map <任务号.json>] [--out <目录>]
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { evaluate, renderReport } from "./acceptance-dry-run.mjs";
+import { buildMetrics, renderMetrics } from "./metrics-report.mjs";
+import { scanKnowledge } from "./weekly-report.mjs";
+import { readColumnsConfig, validateColumns, columnForCategory, scanIssues } from "../engine/columns.mjs";
+import { extractKnowledgeCandidates, describeCandidate } from "../engine/knowledge.mjs";
+import { walkMarkdown, readFrontmatterOnly, resolvedRoot, SKIP_DIRS } from "../engine/scan.mjs";
+import { reviewStatusOf } from "../engine/lib.mjs";
+
+const cell = v => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+
+/** 决策记录里的字段，容忍 input / 顶层两种写法。 */
+function facts(d) {
+  const input = d?.input ?? {};
+  const sel = d?.selected_facts ?? {};
+  return {
+    caseId: String(d?.case_id ?? "").trim(),
+    inputBrand: String(input.brand ?? "").trim(),
+    inputName: String(input.name ?? "").trim(),
+    selected: String(d?.selected ?? "").trim(),
+    selectedBrand: String(sel.brand ?? "").trim(),
+    selectedName: String(sel.name ?? "").trim(),
+    candidates: (Array.isArray(d?.candidates) ? d.candidates : []).map(c => String(typeof c === "string" ? c : c?.code ?? "")).filter(Boolean),
+    correctedFrom: String(d?.corrected_from ?? "").trim(),
+  };
+}
+
+/**
+ * 从决策里挑一条「品牌被换」与一条「同物异码」，优先取不同用例——
+ * 一条裁定往往同时落两类，证据包要的是两条各自独立、能分开讲的样例。
+ */
+export function pickRulings(decisions = []) {
+  const list = (Array.isArray(decisions) ? decisions : []).map(facts).filter(d => d.caseId);
+  const brand = list.find(d => d.inputBrand && d.selectedBrand && d.inputBrand.toLowerCase() !== d.selectedBrand.toLowerCase()) || null;
+  const isRecode = d => (d.correctedFrom || d.candidates[0]) && d.selected && (d.correctedFrom || d.candidates[0]) !== d.selected;
+  const recode = list.find(d => d.caseId !== brand?.caseId && isRecode(d)) || null;
+  return { brand, recode };
+}
+
+/** 扫根里知识卡的栏目归属分布。 */
+function columnTally(root, exclude) {
+  const skip = exclude ? new Set([...SKIP_DIRS, ...exclude]) : SKIP_DIRS;
+  const rootFwd = resolvedRoot(root);
+  const out = { total: 0, byColumn: new Map(), noColumn: 0 };
+  for (const file of walkMarkdown(rootFwd, skip)) {
+    const fm = readFrontmatterOnly(file);
+    if (String(fm.get("entry_kind") ?? "").trim().toLowerCase() !== "knowledge") continue;
+    out.total += 1;
+    const col = String(fm.get("column") ?? "").trim();
+    if (col) out.byColumn.set(col, (out.byColumn.get(col) ?? 0) + 1);
+    else out.noColumn += 1;
+  }
+  return out;
+}
+
+/**
+ * 生成证据包内容（不写盘）。返回 { files, status }。
+ * files: { "00-README.md": "...", ... }；status: 四条基准各自的状态。
+ */
+export function buildDeliveryPack(p = {}) {
+  const { root, truthRoot, runs, version, decisions, columns, workspace, taskMap, exclude } = p;
+  const evaluation = evaluate({ truthRoot, runs, version });
+  const knowledge = scanKnowledge({ root, exclude });
+  const metrics = buildMetrics({ root, truthRoot, runs, version, exclude });
+  const rulings = pickRulings(decisions);
+  const columnsCfg = Array.isArray(columns) ? columns : null;
+  const colCheck = columnsCfg ? validateColumns(columnsCfg, workspace ?? {}) : null;
+  const tally = columnTally(root, exclude);
+  const issues = scanIssues(root, exclude ? new Set([...SKIP_DIRS, ...exclude]) : SKIP_DIRS);
+  const candidates = extractKnowledgeCandidates(decisions ?? []);
+
+  const eligible = evaluation.rows.filter(r => r.strict_eligible);
+  const shownCase = eligible.find(r => r.code_hit_top5) ?? eligible[0] ?? evaluation.rows[0] ?? null;
+
+  const status = {
+    D1: shownCase && taskMap && taskMap[shownCase.case_id] ? "ok" : (shownCase ? "partial" : "missing"),
+    D2: "ok",
+    D3: rulings.brand && rulings.recode ? "ok" : (rulings.brand || rulings.recode ? "partial" : "missing"),
+    D4: colCheck ? (colCheck.ok ? "ok" : "partial") : "missing",
+  };
+
+  const files = {};
+
+  files["00-README.md"] = [
+    "# 交付证据包",
+    "",
+    `版本：workflow=${version?.workflow ?? "-"} · knowledge=${version?.knowledge ?? "-"} · product=${version?.product ?? "-"} · run_at=${version?.run_at ?? "-"}`,
+    "",
+    `口径：真值 ${evaluation.total} 条，严格口径 ${eligible.length} 条；分母一律是严格口径（覆盖率除外）。`,
+    "",
+    "| 基准 | 状态 | 说明 |",
+    "|---|---|---|",
+    `| D1 任务贯通 | ${status.D1 === "ok" ? "完成" : status.D1 === "partial" ? "部分（缺生产工作流 ID）" : "缺"} | 用任务号串输入→召回→决策；工作流 ID 待接入时补 |`,
+    `| D2 回归表 | 完成 | 见 D2-回归表.md，含双口径与逐例差异 |`,
+    `| D3 裁定记录 | ${status.D3 === "ok" ? "完成（两条）" : status.D3 === "partial" ? "部分（只有一条）" : "缺（没给决策记录）"} | 品牌冲突 + 同物异码各一条 |`,
+    `| D4 栏目说明 | ${status.D4 === "ok" ? "完成" : status.D4 === "partial" ? "配置有问题，见明细" : "缺（没给栏目配置）"} | 栏目/模板/人 + 状态 + 归属 + 异常 |`,
+    "",
+    "本包只留聚合与结论，不留原文；含真实数据的包不随仓库分发。",
+    "",
+  ].join("\n");
+
+  // D1
+  files["D1-任务贯通.md"] = shownCase ? [
+    "# D1 · 一条任务贯通",
+    "",
+    "| 段 | 内容 |",
+    "|---|---|",
+    `| 任务标识 | ${cell(taskMap?.[shownCase.case_id] ?? "（交接包未给工作流 ID；当前用 case_id 代替）")} |`,
+    `| 用例 | ${cell(shownCase.case_id)} |`,
+    `| 输入 | ${cell(shownCase.input ?? "—")} |`,
+    `| 召回 Top5 | ${shownCase.candidates.map(cell).join(" / ")} |`,
+    `| 真值 | ${cell(shownCase.truth_code)}${shownCase.same_item_rank === 1 || shownCase.code_rank === 1 ? "（第一位命中）" : ""} |`,
+    `| 结果 | 编码 ${shownCase.code_rank == null ? "未进池" : "第 " + shownCase.code_rank + " 位"}；同物 ${shownCase.same_item_rank == null ? "未进池" : "第 " + shownCase.same_item_rank + " 位"} |`,
+    `| 版本 | workflow=${version?.workflow ?? "-"} / knowledge=${version?.knowledge ?? "-"} / product=${version?.product ?? "-"} / run_at=${version?.run_at ?? "-"} |`,
+    "",
+    status.D1 === "ok" ? "" : "> 缺口：生产工作流 ID 与决策记录待接入后补；本段先用用例编号串起输入、召回与真值三段。",
+    "",
+  ].join("\n") : "# D1 · 一条任务贯通\n\n没有可用的跑批行，无法成段。\n";
+
+  // D2
+  files["D2-回归表.md"] = renderReport(evaluation);
+
+  // D3
+  const rulingBlock = (title, d, kind) => {
+    if (!d) return [`### ${title}`, "", "> 缺口：决策记录里没有这一类样例。", ""];
+    const rel = candidates.filter(c => {
+      if (kind === "brand") return c.type === "brand_alias" && c.from === d.inputBrand;
+      return c.type === "same_item_code" && (c.from === (d.correctedFrom || d.candidates[0]) || c.to === d.selected);
+    });
+    return [
+      `### ${title}`,
+      "",
+      "| 段 | 内容 |",
+      "|---|---|",
+      `| 用例 | ${cell(d.caseId)} |`,
+      `| 输入 | 品牌 ${cell(d.inputBrand || "未给")} / 品名 ${cell(d.inputName || "未给")} |`,
+      `| AI Top5 | ${d.candidates.slice(0, 5).map(cell).join(" / ") || "—"} |`,
+      `| 采购选码 | ${cell(d.correctedFrom ? d.correctedFrom + " → " + d.selected : d.selected)} |`,
+      `| 选码事实 | ${cell([d.selectedBrand, d.selectedName].filter(Boolean).join(" / ") || "—")} |`,
+      `| 知识候选 | ${rel.length ? rel.map(c => cell(describeCandidate(c))).join("；") : "未产出（证据不足或类型不匹配）"} |`,
+      "",
+    ];
+  };
+  files["D3-裁定记录.md"] = [
+    "# D3 · 两条裁定",
+    "",
+    "裁定链：输入 → AI Top5 → 采购选码/改码 → 知识候选 → 知识卡 → 审核状态。",
+    "",
+    ...rulingBlock("一 · 品牌冲突", rulings.brand, "brand"),
+    ...rulingBlock("二 · 同物异码", rulings.recode, "recode"),
+    `知识卡现状：${knowledge.knowledgeTotal} 张，生效 ${knowledge.statuses.approved}、草稿 ${knowledge.statuses.draft}、待人审 ${knowledge.statuses.pending}、否掉 ${knowledge.statuses.rejected}、已作废 ${knowledge.statuses.expired}。`,
+    "",
+  ].join("\n");
+
+  // D4
+  const d4 = ["# D4 · 栏目说明", ""];
+  if (colCheck) {
+    d4.push("## 栏目与责任人", "", "| 栏目 | 模板 | 补充人 | 审核人 | 类目 | 规则 |", "|---|---|---|---|---|---|");
+    for (const c of columnsCfg) {
+      d4.push(`| ${cell(c.name)} | ${cell(c.template)} | ${cell((c.contributors ?? []).join("、"))} | ${cell((c.reviewers ?? []).join("、"))} | ${cell(c.category ?? "*")} | ${cell((c.rules ?? []).join("、") || "—")} |`);
+    }
+    d4.push("", "## 配置校验", "", colCheck.ok ? "校验通过。" : "未通过：", ...(colCheck.errors ?? []).map(e => `- ${e}`), "");
+    d4.push("## 知识卡归属", "", `共 ${tally.total} 张知识卡：已归属 ${tally.total - tally.noColumn} 张，未归属 ${tally.noColumn} 张。`, "");
+    if (tally.byColumn.size) {
+      d4.push("| 栏目 | 张数 |", "|---|---|");
+      for (const [k, v] of tally.byColumn) d4.push(`| ${cell(k)} | ${v} |`);
+      d4.push("");
+    }
+  } else {
+    d4.push("> 缺口：没给 `--columns`，栏目表与校验没法出。", "");
+  }
+  d4.push("## 类目异常记录", "", issues.length
+    ? `共 ${issues.length} 条：` + issues.map(i => `${cell(i.caseId || i.path)}（${i.status}）`).join("、")
+    : "没有 MPM 匹配失败的记录。", "");
+  d4.push("## 流程三步", "", "1. 草稿：`review_status: draft`；2. 批准：`review: approve` + `snapshot: true` 留快照；3. 回填：`knowledge-columns --backfill` 补栏目归属（没有类目不猜）。", "");
+  files["D4-栏目说明.md"] = d4.join("\n");
+
+  // 指标
+  files["metrics.md"] = renderMetrics(metrics);
+
+  return { files, status, evaluation, metrics };
+}
+
+/** 写出证据包目录，返回写出的文件清单。 */
+export function writeDeliveryPack(pack, outDir) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const written = [];
+  for (const [name, content] of Object.entries(pack.files)) {
+    const abs = path.join(outDir, name);
+    fs.writeFileSync(abs, content, "utf8");
+    written.push(abs);
+  }
+  return written;
+}
+
+function arg(name) {
+  const i = process.argv.indexOf(name);
+  if (i === -1 || i + 1 >= process.argv.length) return "";
+  return process.argv[i + 1];
+}
+
+function readJson(file, what) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch (err) { throw new Error(`读不了${what}（${file}）：${err.message}`); }
+}
+
+async function main() {
+  const root = arg("--root");
+  const truthRoot = arg("--truth");
+  const runsFile = arg("--runs");
+  const versionRaw = arg("--version");
+  const outDir = arg("--out");
+  if (!root || !truthRoot || !runsFile || !outDir) {
+    process.stderr.write("用法：node scripts/delivery-pack.mjs --root <语料根> --truth <真值根> --runs <跑批.json> --version '<json>' --out <目录>\n");
+    process.exitCode = 1;
+    return;
+  }
+  const version = versionRaw ? JSON.parse(versionRaw) : {};
+  const runs = (() => { const v = readJson(runsFile, "跑批"); return Array.isArray(v) ? v : v?.runs; })();
+  const decisionsFile = arg("--decisions");
+  const decisions = decisionsFile ? (() => { const v = readJson(decisionsFile, "决策记录"); return Array.isArray(v) ? v : v?.decisions; })() : [];
+  const columnsFile = arg("--columns");
+  const columns = columnsFile ? (readColumnsConfig(columnsFile).columns ?? null) : null;
+  const workspaceFile = arg("--workspace");
+  const workspace = workspaceFile ? readJson(workspaceFile, "权限表") : null;
+  const taskMapFile = arg("--task-map");
+  const taskMap = taskMapFile ? readJson(taskMapFile, "任务号映射") : null;
+
+  const pack = buildDeliveryPack({ root, truthRoot, runs, version, decisions, columns, workspace, taskMap });
+  const written = writeDeliveryPack(pack, outDir);
+  for (const f of written) process.stdout.write(`✓ ${f}\n`);
+  const miss = Object.entries(pack.status).filter(([, v]) => v !== "ok").map(([k, v]) => `${k}:${v}`);
+  process.stdout.write(`\n共 ${written.length} 个文件${miss.length ? "；未完整：" + miss.join("、") : ""}。\n`);
+}
+
+const invoked = process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("scripts/delivery-pack.mjs");
+if (invoked) {
+  main().catch(err => {
+    process.stderr.write(`delivery-pack: ${err && err.message ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
+}
