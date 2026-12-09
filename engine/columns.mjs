@@ -16,8 +16,24 @@ import { reviewStatusOf } from "./lib.mjs";
 /** 栏目模板：决定这张卡该有哪些规范字段。 */
 export const COLUMN_TEMPLATES = new Set(["general", "product_basic", "category_special"]);
 
-/** 规则卡能声明的约束。清单外一律拒绝，避免规则自由发挥。 */
-export const COLUMN_RULES = new Set(["brand_pinned", "model_lock"]);
+/**
+ * 规则卡能声明的约束。清单外一律拒绝，避免规则自由发挥。
+ * - brand_pinned：客方指定品牌时，推荐不得换牌
+ * - model_lock：给了精确型号时，型号硬约束
+ * - low_confidence_refuse：输入置信度低于阈值时，应当拒答而不是硬给推荐（阈值走 rule_args.min，缺省 0.5）
+ * - require_exact_code：输入给了精确编码时，推荐码必须就是它
+ */
+export const COLUMN_RULES = new Set(["brand_pinned", "model_lock", "low_confidence_refuse", "require_exact_code"]);
+
+/** 规则参数与适用范围的格式：`k=v;k=v`（分号分隔，逗号留给品牌名这类值）。 */
+export function parseRuleArgs(raw) {
+  const out = {};
+  for (const part of String(raw ?? "").split(/[;；]/)) {
+    const m = part.match(/^([A-Za-z_][\w-]*)\s*=\s*(.*)$/);
+    if (m && m[2].trim()) out[m[1].trim()] = m[2].trim();
+  }
+  return out;
+}
 
 /** 读栏目配置。接受 `{ columns: [...] }` 或直接一个数组。读不到 / 不是合法 JSON 都返回 error。 */
 export function readColumnsConfig(file) {
@@ -105,7 +121,7 @@ export function columnForCategory(columns, category) {
 }
 
 /**
- * 扫根里此刻生效的规则集合（`brand_pinned` / `model_lock`）。
+ * 扫根里此刻生效的规则集合（`brand_pinned` / `model_lock` / `low_confidence_refuse` / `require_exact_code`）。
  * 生效 = `entry_kind: knowledge` + `review_status: approved` + 卡上 `column` 指向这个栏目 + 声明了受控 `rule`。
  * 草稿、别的栏目、别的规则一概不算——参数不对就返回空集合，不猜。
  */
@@ -126,8 +142,48 @@ export function activeRules(root, columnName, skip = SKIP_DIRS) {
 }
 
 /**
- * 查根里全部的 MPM 匹配失败记录（`event: mpm_mismatch` 的知识条目）。
- * 被人否决（rejected）也照样列出——记录是「发生过这件事」，审只是决定要不要动手处理。
+ * 同一次扫描，但把规则卡的参数与适用范围一起带出来。
+ * 判定要不要用这条规则，是调用方按现场条件的事（`ruleApplies` 只做逐项比对，不做推断）。
+ * @returns {{ path: string, rule: string, args: object, appliesTo: object }[]}
+ */
+export function activeRuleCards(root, columnName, skip = SKIP_DIRS) {
+  const out = [];
+  const want = String(columnName ?? "").trim();
+  if (!want) return out;
+  const rootFwd = resolvedRoot(root);
+  for (const file of walkMarkdown(rootFwd, skip)) {
+    const fm = readFrontmatterOnly(file);
+    if (String(fm.get("entry_kind") ?? "").trim().toLowerCase() !== "knowledge") continue;
+    if (reviewStatusOf(fm) !== "approved") continue;
+    if (String(fm.get("column") ?? "").trim() !== want) continue;
+    const rule = String(fm.get("rule") ?? "").trim();
+    if (!COLUMN_RULES.has(rule)) continue;
+    out.push({
+      path: String(file).replace(/\\/g, "/").replace(rootFwd + "/", ""),
+      rule,
+      args: parseRuleArgs(fm.get("rule_args")),
+      appliesTo: parseRuleArgs(fm.get("applies_to")),
+    });
+  }
+  return out;
+}
+
+/**
+ * 规则的适用范围是否匹配现场条件：逐项比，全中才算适用。
+ * 场景没给某个维度时这条规则不适用（不替人放宽）；`applies_to` 为空表示不限条件。
+ */
+export function ruleApplies(appliesTo, context = {}) {
+  const norm = v => String(v ?? "").trim().toLowerCase();
+  for (const [key, want] of Object.entries(appliesTo ?? {})) {
+    const got = context?.[key];
+    if (got == null || !String(got).trim()) return false;
+    if (norm(got) !== norm(want)) return false;
+  }
+  return true;
+}
+
+/**
+ * 查根里全部的 MPM 匹配失败记录（`event: mpm_mismatch` 的知识条目）。 * 被人否决（rejected）也照样列出——记录是「发生过这件事」，审只是决定要不要动手处理。
  * @returns {{ path: string, caseId: string, status: string }[]}
  */
 export function scanIssues(root, skip = SKIP_DIRS) {
@@ -148,11 +204,12 @@ export function scanIssues(root, skip = SKIP_DIRS) {
 }
 
 /**
- * 拿生效规则验一条推荐。只回答两条问题：客方给了品牌没被换掉、给了精确型号没被换成别的型号。
+ * 拿生效规则验一条推荐。回答四类问题：客方给了品牌没被换掉、给了精确型号没被换成别的型号、
+ * 低置信时该拒答却给了推荐、要求精确编码时推荐码不是它。
  * 返回 { ok, violations: [{ rule, reason }] }；没给输入字段的规则不参与判定（不猜）。
- * @param {{ rules: Set<string>|string[], input: {brand?: string, model?: string}, recommendation: {brand?: string, model?: string} }} p
+ * @param {{ rules: Set<string>|string[], ruleArgs?: object, input: object, recommendation: object }} p
  */
-export function checkRecommendation({ rules, input = {}, recommendation = {} }) {
+export function checkRecommendation({ rules, ruleArgs = {}, input = {}, recommendation = {} }) {
   const active = rules instanceof Set ? rules : new Set(rules ?? []);
   const violations = [];
   const norm = v => String(v ?? "").trim().toLowerCase().replace(/\s+/g, "");
@@ -165,6 +222,23 @@ export function checkRecommendation({ rules, input = {}, recommendation = {} }) 
   const recModel = norm(recommendation.model);
   if (active.has("model_lock") && inModel && recModel && inModel !== recModel) {
     violations.push({ rule: "model_lock", reason: `给了精确型号「${input.model}」，推荐是「${recommendation.model}」` });
+  }
+  // 低置信可拒答：输入带了置信度且低于阈值时，给了推荐就算违规（阈值可被规则卡的 rule_args.min 覆盖）。
+  const inConfidence = Number(input.confidence);
+  if (active.has("low_confidence_refuse") && Number.isFinite(inConfidence)) {
+    const min = Number(ruleArgs?.low_confidence_refuse?.min ?? 0.5);
+    const gaveRec = String(recommendation.code ?? "").trim() || String(recommendation.brand ?? "").trim();
+    if (inConfidence < min && gaveRec) {
+      violations.push({ rule: "low_confidence_refuse", reason: `置信度 ${input.confidence} 低于 ${min}，本应拒答却给了推荐` });
+    }
+  }
+  // 精确编码：输入给了编码时，推荐码必须就是它（不是同物、不是近似）。
+  const exactCode = norm(input.exact_code);
+  if (active.has("require_exact_code") && exactCode) {
+    const recCode = norm(recommendation.code);
+    if (recCode && recCode !== exactCode) {
+      violations.push({ rule: "require_exact_code", reason: `要求精确编码「${input.exact_code}」，推荐是「${recommendation.code}」` });
+    }
   }
   return { ok: violations.length === 0, violations };
 }
