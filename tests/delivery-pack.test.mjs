@@ -142,3 +142,30 @@ test("证据包: 候选没有对应卡时明确写「需新写」，不装作链
   });
   assert.match(pack.files["D3-裁定记录.md"], /无对应卡，需新写/);
 });
+
+test("证据包: 别名卡整串叫法、关系卡按目标码，都能被 D3 认出来", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  // 整串别名的卡：alias 是一整串叫法
+  put(root, "knowledge/alias-whole.md", [
+    "---", "entry_kind: knowledge", "review_status: draft",
+    "alias: 甲类,甲牌", "relation_type: exact", "relation_target: products/001.md", "---", "",
+    "# 整串叫法", "", "整串。", "",
+  ].join("\n"));
+  // 关系卡：卡上没有码，但 relation_target 指向 C002 的商品
+  put(root, "knowledge/recode-c002.md", [
+    "---", "entry_kind: knowledge", "review_status: draft",
+    "relation_type: recode", "relation_target: products/002.md", "---", "",
+    "# 同物异码卡", "", "旧码与新码是同一件。", "",
+  ].join("\n"));
+
+  const decisions = [
+    { case_id: "Z1", input: { brand: "甲类,甲牌", name: "甲类" }, candidates: ["C001"], selected: "C001", selected_facts: { brand: "乙牌", name: "甲类" }, confirmed: true },
+    { case_id: "Z2", input: { brand: "", name: "乙类" }, candidates: ["C008"], selected: "C002", corrected_from: "C008", selected_facts: { brand: "", name: "乙类" }, confirmed: true },
+  ];
+  const pack = buildDeliveryPack({ root, truthRoot, runs: RUNS, version: VERSION, decisions, columns: COLUMNS, workspace: WORKSPACE });
+  const d3 = pack.files["D3-裁定记录.md"];
+  assert.match(d3, /alias-whole\.md/, "整串叫法应命中别名卡");
+  assert.match(d3, /recode-c002\.md/, "关系卡应按目标码被认出");
+});

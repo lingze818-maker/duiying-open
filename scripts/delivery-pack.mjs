@@ -60,6 +60,8 @@ export function pickRulings(decisions = []) {
 /**
  * 一次扫根，建好 D3 与 D4 都要用的索引：
  * 别名 → 卡、类目 → 卡、物料码 → 卡，外加栏目分布。只收 `entry_kind: knowledge`。
+ * 别名索引同时收「整串」与「拆分后的每项」——候选的 from 可能是整串叫法。
+ * 关系卡按 `relation_target` 指向的条目码归档——同物异码候选只给码，不看这一层就永远匹配不上。
  */
 function scanKnowledgeIndex(root, exclude) {
   const skip = exclude ? new Set([...SKIP_DIRS, ...exclude]) : SKIP_DIRS;
@@ -69,10 +71,19 @@ function scanKnowledgeIndex(root, exclude) {
   const byCode = new Map();
   const knowledge = [];
   const columns = { total: 0, byColumn: new Map(), noColumn: 0 };
+  // 第一遍：所有条目的 相对路径 → 物料码，关系卡要按目标码归档。
+  const codeOfRel = new Map();
+  const files = [];
   for (const file of walkMarkdown(rootFwd, skip)) {
     const fm = readFrontmatterOnly(file);
-    if (String(fm.get("entry_kind") ?? "").trim().toLowerCase() !== "knowledge") continue;
     const rel = String(file).replace(/\\/g, "/").replace(rootFwd + "/", "");
+    const code = String(fm.get("material_code") ?? fm.get("code") ?? "").trim().toLowerCase();
+    if (code) codeOfRel.set(rel, code);
+    files.push({ rel, fm });
+  }
+  const byTargetCode = new Map();
+  for (const { rel, fm } of files) {
+    if (String(fm.get("entry_kind") ?? "").trim().toLowerCase() !== "knowledge") continue;
     const item = { path: rel, status: reviewStatusOf(fm), fm };
     knowledge.push(item);
     columns.total += 1;
@@ -80,8 +91,10 @@ function scanKnowledgeIndex(root, exclude) {
     if (col) columns.byColumn.set(col, (columns.byColumn.get(col) ?? 0) + 1);
     else columns.noColumn += 1;
 
-    const aliases = String(fm.get("alias") ?? "").split(/[,，、]/).map(s => s.trim()).filter(Boolean);
-    for (const a of aliases) {
+    const aliasRaw = String(fm.get("alias") ?? "");
+    const whole = normalizeTerm(aliasRaw);
+    if (whole && !byAlias.has(whole)) byAlias.set(whole, item);
+    for (const a of aliasRaw.split(/[,，、]/).map(s => s.trim()).filter(Boolean)) {
       const key = normalizeTerm(a);
       if (key && !byAlias.has(key)) byAlias.set(key, item);
     }
@@ -92,20 +105,30 @@ function scanKnowledgeIndex(root, exclude) {
     }
     const code = String(fm.get("material_code") ?? fm.get("code") ?? "").trim().toLowerCase();
     if (code && !byCode.has(code)) byCode.set(code, item);
+    const target = String(fm.get("relation_target") ?? "").trim().replace(/\\/g, "/");
+    const targetCode = target ? codeOfRel.get(target) : "";
+    if (targetCode) {
+      if (!byTargetCode.has(targetCode)) byTargetCode.set(targetCode, []);
+      byTargetCode.get(targetCode).push(item);
+    }
   }
-  return { knowledge, byAlias, byCategory, byCode, columns };
+  return { knowledge, byAlias, byCategory, byCode, byTargetCode, columns };
 }
 
 /**
  * 候选 → 根里的卡。找到就给路径与审核状态，没找到就是「需新写」。
- * 只按候选自己的键去比对（别名对别名、类目对类目、码对码），不模糊匹配。
+ * 只按候选自己的键去比对（别名对别名、类目对类目、码对码），不模糊匹配；
+ * 同物异码既认卡上的码，也认关系卡指向的那个码。
  */
 function cardsForCandidate(c, index) {
   if (c.type === "brand_alias" || c.type === "name_synonym") {
     return [...new Set([index.byAlias.get(normalizeTerm(c.from)), index.byAlias.get(normalizeTerm(c.to))].filter(Boolean))];
   }
   if (c.type === "same_item_code") {
-    return [...new Set([index.byCode.get(normalizeTerm(c.to)), index.byCode.get(normalizeTerm(c.from))].filter(Boolean))];
+    const keys = [normalizeTerm(c.to), normalizeTerm(c.from)];
+    const direct = keys.map(k => index.byCode.get(k)).filter(Boolean);
+    const viaRelation = keys.flatMap(k => index.byTargetCode.get(k) ?? []);
+    return [...new Set([...direct, ...viaRelation])];
   }
   if (c.type === "category_rule") {
     return index.byCategory.get(String(c.category ?? "").trim()) ?? [];

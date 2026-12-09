@@ -434,6 +434,7 @@ export function restoreSnapshot(p) {
  * @param {string} [p.relation_target] 关系指向的条目：同根相对、已存在的 .md。
  * @param {string} [p.alias]     别名卡的叫法（逗号分隔），必须与同物类关系成对。
  * @param {string} [p.column]    栏目名（规格 2.6）：知识卡归属哪个共创栏目，自由字符串，配置侧校验。
+ * @param {string} [p.category]  类目：知识卡按类目归档；栏目回填与证据包链卡都按它匹配。
  * @param {string} [p.rule]      规则卡能声明的约束（brand_pinned / model_lock），只写在知识条目上。
  * @param {boolean} [p.snapshot] 与 review: approve 同用：批准的同时留一条 no_index 快照（规格 2.6）。
  * @param {boolean} [p.expire_replaced] 与 correction 同用：旧条目被取代的同时标为已作废（回滚）。
@@ -523,6 +524,8 @@ export function ingest(p) {
   }
   if (ruleRaw && !entryKind) entryKind = "knowledge";
   const columnRaw = String(p.column ?? "").trim().replace(/[\r\n]+/g, " ");
+  // 类目：知识卡按类目归档；回填栏目、证据包链卡都靠它，所以写条目时就带上。
+  const categoryRaw = String(p.category ?? "").trim().replace(/[\r\n]+/g, " ");
   // 规则参数与适用范围：格式 `k=v;k=v`；必须挂在规则上，不单独存在。
   const ruleArgsRaw = String(p.rule_args ?? "").trim().replace(/[\r\n]+/g, " ");
   const appliesRaw = String(p.applies_to ?? "").trim().replace(/[\r\n]+/g, " ");
@@ -602,6 +605,7 @@ export function ingest(p) {
   if (p.event) lines.push(`event: ${safeSegment(p.event, 40).replace(/-/g, "_")}`);
   if (columnRaw) lines.push(`column: ${columnRaw}`); // 栏目归属（规格 2.6）：配置侧校验栏目名与必填人
   if (ruleRaw) lines.push(`rule: ${ruleRaw}`); // 规则卡：brand_pinned / model_lock / low_confidence_refuse / require_exact_code
+  if (categoryRaw) lines.push(`category: ${categoryRaw}`); // 类目：知识卡按类目归档，回填与链卡都靠它
   if (ruleArgsRaw) lines.push(`rule_args: ${ruleArgsRaw}`); // 规则参数：min=0.5;allowed=甲牌
   if (appliesRaw) lines.push(`applies_to: ${appliesRaw}`); // 适用范围：category=某类;brand=某牌（空=不限）
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
