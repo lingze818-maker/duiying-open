@@ -29,9 +29,35 @@ import { refreshIndexIfPresent } from "./candidate-recall.mjs";
 import { RELATION_TYPES, REVIEW_STATUSES, reviewStatusOf, canTransitionReview, parseFrontmatter } from "./lib.mjs";
 import { COLUMN_RULES, parseRuleArgs } from "./columns.mjs";
 
+/**
+ * 统一时间戳：文件名与条目里一律写北京时间（Asia/Shanghai）。
+ * 调用方给带时区的 ISO 时换算成本地；给不带时区的字符串时视为本地时间原样取；没给时取当前时刻。
+ * 以后扩到别的时区（国际业务），只改这里的 TZ。
+ */
+const TZ = "Asia/Shanghai";
+const TZ_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+function localParts(d) {
+  const p = Object.fromEntries(TZ_FMT.formatToParts(d).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, stamp: `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}` };
+}
+
+function localTime(iso) {
+  if (iso) {
+    const s = String(iso).trim();
+    if (!/[Zz]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+      return { date: s.slice(0, 10), stamp: s.slice(0, 19).replace("T", " ") };
+    }
+    return localParts(new Date(s));
+  }
+  return localParts(new Date());
+}
+
 /** POSIX 上 path.isAbsolute 不认 Windows 盘符，会把 D:/笔记.md 误判成相对路径。 */
-function isAbsolutePath(p) {
-  if (path.isAbsolute(p)) return true;
+function isAbsolutePath(p) {  if (path.isAbsolute(p)) return true;
   return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\");
 }
 
@@ -181,7 +207,7 @@ function removeEntry(root, replaces, { purge, ingested_at }) {
   const missing = existingEntry(checked);
   if (missing) return missing;
 
-  const stamp = (ingested_at || new Date().toISOString()).slice(0, 19).replace("T", " ");
+  const stamp = localTime(ingested_at).stamp;
   const why = err => (err && err.message ? err.message : String(err));
   if (purge) {
     try { fs.unlinkSync(checked.abs); }
@@ -279,7 +305,7 @@ function reviewEntry(root, target, { action, reviewed_by, ingested_at, snapshot 
     return { error: `这条现在${REVIEW_LABELS[from] || from}，不能直接改成${REVIEW_LABELS[to] || to}——已作废的条目要靠写一条新的取代它，不能把状态改回来。这次什么也没动` };
   }
 
-  const stamp = (ingested_at || new Date().toISOString()).slice(0, 19).replace("T", " ");
+  const stamp = localTime(ingested_at).stamp;
   const by = String(reviewed_by ?? "").trim() || "unknown";
   const next = setFrontmatterKeys(before, [
     ["review_status", to],
@@ -387,8 +413,7 @@ export function restoreSnapshot(p) {
   const body = snapshotBody(fs.readFileSync(snapAbs, "utf8"));
   if (!body.trim()) return { error: `第 ${version} 版快照是空的，不能拿来回滚。这次什么也没动` };
 
-  const nowIso = p.ingested_at || new Date().toISOString();
-  const stamp = nowIso.slice(0, 19).replace("T", " ");
+  const { stamp } = localTime(p.ingested_at);
   const by = String(p.reviewed_by ?? "").trim() || "unknown";
 
   // 当前版本先留一份：回滚是可逆的，不是覆盖掉这一段历史。
@@ -574,9 +599,7 @@ export function ingest(p) {
     oldEntry = checked;
   }
 
-  const nowIso = p.ingested_at || new Date().toISOString();
-  const date = nowIso.slice(0, 10);
-  const stamp = nowIso.slice(0, 19).replace("T", " ");
+  const { date, stamp } = localTime(p.ingested_at);
 
   if (sourcePath && !isAbsolutePath(sourcePath)) warnings.push("source_path 为相对路径——按写入方工作区语义记录，未做存在性校验");
   else if (sourcePath && !fs.existsSync(sourcePath)) warnings.push(`source_path 当前不存在：${sourcePath}（仍按标记写入，确认路径拼写）`);
