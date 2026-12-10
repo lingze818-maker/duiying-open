@@ -14,6 +14,7 @@ import { SKIP_DIRS, resolvedRoot, walkMarkdown, readMemoryFile, readMemoryWithin
 import { recallCandidates } from "./candidate-recall.mjs";
 import { extractKnowledgeCandidates, describeCandidate } from "./knowledge.mjs";
 import { diagnoseGaps } from "./diagnose.mjs";
+import { checkDecisionNote } from "./decision-rules.mjs";
 
 const NEAR_DUP = 0.75;
 const HINT = "除非对方问起或自然相关，不要主动罗列这些记忆。";
@@ -584,6 +585,19 @@ export function runDoctor(roots, exclude, opts = {}) {
       report.push({ type: "attribution_gap", file: g.case_id || "(未给用例编号)", detail: `${g.gap} — ${g.reason}` });
     }
     extra.gaps = gaps;
+  }
+  // 决策记录体检：只查 `event: decision` 的条目，规则与 scripts/decision-lint.mjs 同一份
+  // （engine/decision-rules.mjs）。库里没有决策条目时，报告与原来逐字段一致。
+  if (docs.some(d => String(d.fm.get("event") ?? "").trim() === "decision")) {
+    const found = [];
+    for (const d of docs) {
+      if (String(d.fm.get("event") ?? "").trim() !== "decision") continue;
+      for (const it of checkDecisionNote(d.content)) {
+        found.push({ rel: d.rel, rule: it.rule, message: it.message });
+        report.push({ type: "summary_quality", file: d.rel, detail: `${it.rule} ${it.message}` });
+      }
+    }
+    extra.summaryQuality = found;
   }
   return { count: docs.length, report, ...extra };
 }

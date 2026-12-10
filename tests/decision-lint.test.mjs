@@ -1,14 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDecisionNote, DECISION_SECTIONS, DECISION_SUMMARY_RE } from "../engine/decision-rules.mjs";
+import { runDoctor } from "../engine/core.mjs";
 
 const EVALS = fileURLToPath(new URL("../evals/decision-writing/", import.meta.url));
 
 function read(name) {
   return fs.readFileSync(path.join(EVALS, name), "utf8");
+}
+
+function tmpRoot() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "duiying-doctor-"));
+}
+
+function put(root, rel, body) {
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, body, "utf8");
 }
 
 const base = (over = {}) => {
@@ -88,4 +100,24 @@ test("决策记录: frontmatter 三键与 event 受控", () => {
   assert.ok(checkDecisionNote(noCat).some(i => i.rule === "R1"));
   const wrongEvent = base().replace("event: decision", "event: meeting");
   assert.ok(checkDecisionNote(wrongEvent).some(i => i.rule === "R1"));
+});
+
+test("体检: 决策条目不合规会进 doctor 报告，合规的不报", () => {
+  const root = tmpRoot();
+  put(root, "decisions/good.md", base());
+  put(root, "decisions/bad.md", read("fail-01-no-reason.md"));
+  const r = runDoctor([root]);
+  assert.ok(Array.isArray(r.summaryQuality), "有决策条目时应给出 summaryQuality");
+  assert.ok(r.summaryQuality.length > 0);
+  assert.equal(r.summaryQuality.every(x => x.rel === "decisions/bad.md"), true, "只报不合规那条");
+  assert.ok(r.report.some(x => x.type === "summary_quality"));
+  assert.ok(r.report.filter(x => x.type === "summary_quality").every(x => x.file === "decisions/bad.md"));
+});
+
+test("体检: 库里没有决策条目时不加任何字段（与原来逐字段一致）", () => {
+  const root = tmpRoot();
+  put(root, "note.md", "# 普通记忆\n\n内容。\n");
+  const r = runDoctor([root]);
+  assert.equal("summaryQuality" in r, false);
+  assert.equal(r.report.some(x => x.type === "summary_quality"), false);
 });
