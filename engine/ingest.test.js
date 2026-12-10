@@ -25,7 +25,7 @@ test("模式 A：content 落盘灌库——文件生成、frontmatter 齐、可�
     summary: "数据库选型定为 SQLite 起步",
     content: "讨论记录：单机部署零运维，量级到了再换 Postgres。",
     event: "decision",
-    ingested_at: "2026-10-18T15:30:00.000Z",
+    ingested_at: "2026-10-18 15:30:00",
   });
   assert.equal(r.mode, "inline");
   assert.ok(fs.existsSync(r.file));
@@ -49,7 +49,7 @@ test("模式 B：source_path 路径标记——薄条目只含指针", () => {
     channel: "codex",
     summary: "长文决策记录（原文在别处）",
     source_path: original,
-    ingested_at: "2026-10-18T15:30:00.000Z",
+    ingested_at: "2026-10-18 15:30:00",
   });
   assert.equal(r.mode, "reference");
   assert.equal(r.warnings.length, 0);
@@ -86,7 +86,7 @@ test("安全：channel 路径穿越被清洗（../ 不逃出 ingest/）", () => 
 
 test("append-only：同一 slug 冲突时自动递增后缀", () => {
   const root = tmpRoot();
-  const args = { root, channel: "zcode", summary: "同一条摘要", content: "v1", ingested_at: "2026-10-18T15:30:00.000Z" };
+  const args = { root, channel: "zcode", summary: "同一条摘要", content: "v1", ingested_at: "2026-10-18 15:30:00" };
   const a = ingest(args);
   const b = ingest({ ...args, content: "v2" });
   const c = ingest({ ...args, content: "v3" });
@@ -160,7 +160,7 @@ test("勘误：正确条目写入，旧条目撤出检索面（suppress 保留�
     root, channel: "zcode",
     summary: "缓存选型定为 Redis",
     content: "缓存方案：早期讨论按下 Redis 准备。",
-    ingested_at: "2026-10-18T15:30:00.000Z",
+    ingested_at: "2026-10-18 15:30:00",
   });
   const oldRel = relOf(root, first.file);
   assert.ok(search({ roots: [root], keywords: ["Redis"] }).results.some(x => x.path === oldRel));
@@ -171,7 +171,7 @@ test("勘误：正确条目写入，旧条目撤出检索面（suppress 保留�
     content: "缓存方案：人类确认之前说的 Redis 是错的，改为 SQLite。",
     correction: true,
     replaces: oldRel,
-    ingested_at: "2026-10-19T09:00:00.000Z",
+    ingested_at: "2026-10-19 09:00:00",
   });
   assert.ok(fixed.file, fixed.error);
   assert.deepEqual(fixed.correction, { replaced: oldRel, action: "suppressed" });
@@ -293,7 +293,7 @@ test("只撤：removal 不带 purge——旧文件沉默保留，不新写笔记
   const dir = path.dirname(first.file);
   const before = snapshot(dir);
 
-  const r = ingest({ root, removal: true, replaces: oldRel, ingested_at: "2026-10-19T09:00:00.000Z" });
+  const r = ingest({ root, removal: true, replaces: oldRel, ingested_at: "2026-10-19 09:00:00" });
   assert.ok(!r.error, r.error);
   assert.deepEqual(r.removal, { target: oldRel, action: "suppressed" });
   assert.equal(fs.readdirSync(dir).length, before.length, "不新写笔记");
@@ -357,7 +357,7 @@ test("只撤后再删：已沉默的条目仍能定位并删除；先被勘误�
   ingest({ root, channel: "zcode", summary: "新结论", content: "结论 B。", correction: true, replaces: oldRel });
   const fixedRel = "ingest/zcode/" + fs.readdirSync(path.join(root, "ingest", "zcode")).find(n => n.includes("新结论"));
 
-  const hushed = ingest({ root, removal: true, replaces: oldRel, ingested_at: "2026-10-20T09:00:00.000Z" });
+  const hushed = ingest({ root, removal: true, replaces: oldRel, ingested_at: "2026-10-20 09:00:00" });
   assert.ok(!hushed.error, hushed.error);
   assert.ok(fs.readFileSync(path.join(root, oldRel), "utf8").includes(`superseded_by: ${fixedRel}`), "原有的继任指向不丢");
 
@@ -615,7 +615,7 @@ test("审核: 审核痕只有谁与何时，不含正文；回滚保留旧版全
     entry_kind: "knowledge", review_status: "draft",
   });
   const rel = relOf(root, v1.file);
-  ingest({ root, review: "approve", replaces: rel, reviewed_by: "采购丙", ingested_at: "2026-12-07T10:00:00.000Z" });
+  ingest({ root, review: "approve", replaces: rel, reviewed_by: "采购丙", ingested_at: "2026-12-07 10:00:00" });
 
   const afterReview = fs.readFileSync(v1.file, "utf8");
   assert.match(afterReview, /^reviewed_at: 2026-12-07 10:00:00$/m);
@@ -643,4 +643,49 @@ test("审核: 审核痕只有谁与何时，不含正文；回滚保留旧版全
   const found = search({ roots: [root], keywords: ["型号E"], limit: 10, rerank: false }).results.map(x => x.path);
   assert.equal(found.includes(rel), false, "旧版不该再被提起");
   assert.ok(found.includes(relOf(root, v2.file)), "新版应被提起");
+});
+
+test("时间戳：文件名与条目一律按北京时间，UTC 跨日不会落错天", () => {
+  const root = tmpRoot();
+  // UTC 2026-12-09 20:11:51 = 北京 2026-12-10 04:11:51
+  const r = ingest({
+    root, channel: "zcode", summary: "跨日写入", content: "内容。",
+    ingested_at: "2026-12-09T20:11:51Z",
+  });
+  assert.ok(r.file, r.error);
+  assert.match(r.file.replace(/\\/g, "/"), /2026-12-10-/, "文件名日期用北京时间");
+  assert.match(fs.readFileSync(r.file, "utf8"), /^ingested_at: 2026-12-10 04:11:51$/m);
+
+  // 带 +08:00 的 ISO 也换算成同一瞬间的北京时间。
+  const r2 = ingest({
+    root, channel: "zcode", summary: "带偏移", content: "内容。",
+    ingested_at: "2026-12-09T22:00:00+08:00",
+  });
+  assert.ok(r2.file, r2.error);
+  assert.match(fs.readFileSync(r2.file, "utf8"), /^ingested_at: 2026-12-09 22:00:00$/m);
+
+  // 不带时区的字符串视为本地时间，原样取（测试与调用方既有写法不受影响）。
+  const r3 = ingest({
+    root, channel: "zcode", summary: "本地时间", content: "内容。",
+    ingested_at: "2026-12-08 13:20:00",
+  });
+  assert.ok(r3.file, r3.error);
+  assert.match(fs.readFileSync(r3.file, "utf8"), /^ingested_at: 2026-12-08 13:20:00$/m);
+});
+
+test("时间戳：审核与回滚也走北京时间（不只有写入）", () => {
+  const root = tmpRoot();
+  const d = ingest({
+    root, channel: "zcode", summary: "待审卡", content: "内容。",
+    entry_kind: "knowledge", review_status: "draft", ingested_at: "2026-12-09 18:00:00",
+  });
+  const rel = path.relative(root, d.file).split(path.sep).join("/");
+  const r = ingest({
+    root, review: "approve", replaces: rel, reviewed_by: "wiki",
+    ingested_at: "2026-12-09T20:11:51Z", snapshot: true,
+  });
+  assert.ok(r.review, r.error);
+  const md = fs.readFileSync(d.file, "utf8");
+  assert.match(md, /^reviewed_at: 2026-12-10 04:11:51$/m, "审核痕也是北京时间");
+  assert.match(md, /^review_status: approved$/m);
 });

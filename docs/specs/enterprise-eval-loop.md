@@ -46,6 +46,7 @@
 - `review_status` 缺失视为 `approved`（兼容现有条目）；显式写 `draft`/`pending`/`rejected`/`expired` 时不参与生产检索（与 `no_index` 同效，但语义不同：`no_index` 是撤出索引，`review_status` 是未生效）。
 - `relation_type: wrong`／`obsolete` 不得参与召回、排序或判分：自己不上检索面，也不参与联想扩散、不把邻居带出。做法是并入检索主路径既有的沉默集合，与沉默条目同等对待。
 - 键与值都走现有 `parseFrontmatter`；未闭合头部按现有规则整体失效。
+- **时间戳一律北京时间**（`Asia/Shanghai`）：文件名日期、`ingested_at`、`reviewed_at`、`corrected_at`、快照的 `snapshot_at` 都按本地时间写。调用方给带时区的 ISO 时换算成本地；给不带时区的字符串时视为本地时间原样取。以后扩到国际业务，只改 `engine/ingest.mjs` 里的 `TZ` 一处。
 - **别名卡生效规则**（`engine/lib.mjs` 的 `aliasCardOf`，`engine/core.mjs` 的 `expandByAliases`）：一张 `entry_kind: knowledge`、`review_status: approved`、带同物类关系、带 `alias` 的条目才算别名卡。检索词命中别名时，只给关系目标那一条定向加分到本轮第一，别名本身不进查询词、其他条目的相对次序不变；一次检索最多取覆盖度最高的三张卡；头部超过 4KB 的条目不作别名卡。被带出来的结果带 `via_alias`（那张卡的相对路径）。
 
 ### 2.3 评测：扩展 `scripts/acceptance-dry-run.mjs`（不新建服务）
