@@ -116,6 +116,13 @@ const TARGET_WORDS = {
     untouched: "这次什么也没动",
     empty: "没说是哪一条：回滚要说清回到哪条条目的哪一版。这次什么也没动",
   },
+  derived_from: {
+    field: "派生来源（derived_from）",
+    missing: "派生来源指向的那条",
+    hint: "派生来源必须是同库已有的条目——原文得先写进库。",
+    untouched: "这次什么也没写",
+    empty: "没说是哪一条：派生来源要指向同根已有的条目（derived_from 不能为空）。这次什么也没写",
+  },
 };
 
 /**
@@ -462,6 +469,7 @@ export function restoreSnapshot(p) {
  * @param {string} [p.category]  类目：知识卡按类目归档；栏目回填与证据包链卡都按它匹配。
  * @param {string} [p.rule]      规则卡能声明的约束（brand_pinned / model_lock），只写在知识条目上。
  * @param {boolean} [p.snapshot] 与 review: approve 同用：批准的同时留一条 no_index 快照（规格 2.6）。
+ * @param {string} [p.derived_from] 派生来源：同根相对 .md。压缩产物、摘要这类「从某条长出来的」条目用它指回原文，原文不动。
  * @param {boolean} [p.expire_replaced] 与 correction 同用：旧条目被取代的同时标为已作废（回滚）。
  * @returns {{ file: string|null, mode: "inline"|"reference"|"removal"|"review", warnings: string[], correction?: object, removal?: object, review?: object, draft?: string }}
  *          失败时返回 { error }
@@ -549,6 +557,16 @@ export function ingest(p) {
   }
   if (ruleRaw && !entryKind) entryKind = "knowledge";
   const columnRaw = String(p.column ?? "").trim().replace(/[\r\n]+/g, " ");
+  // 派生来源：压缩产物、摘要这类条目的来路。只标注，不改原文、不参与检索排序。
+  const derivedRaw = String(p.derived_from ?? "").trim();
+  let derivedFrom = null;
+  if (derivedRaw) {
+    const checked = withinRootRel(root, derivedRaw, "derived_from");
+    if (checked.error) return { error: checked.error };
+    const missing = existingEntry(checked, "derived_from");
+    if (missing) return { error: missing.error };
+    derivedFrom = checked.rel;
+  }
   // 类目：知识卡按类目归档；回填栏目、证据包链卡都靠它，所以写条目时就带上。
   const categoryRaw = String(p.category ?? "").trim().replace(/[\r\n]+/g, " ");
   // 规则参数与适用范围：格式 `k=v;k=v`；必须挂在规则上，不单独存在。
@@ -632,6 +650,7 @@ export function ingest(p) {
   if (ruleArgsRaw) lines.push(`rule_args: ${ruleArgsRaw}`); // 规则参数：min=0.5;allowed=甲牌
   if (appliesRaw) lines.push(`applies_to: ${appliesRaw}`); // 适用范围：category=某类;brand=某牌（空=不限）
   if (sourcePath) lines.push(`source_path: ${sourcePath}`);
+  if (derivedFrom) lines.push(`derived_from: ${derivedFrom}`);
   if (oldEntry) lines.push(`corrects: ${oldEntry.rel}`);
   lines.push("---", "", `# ${title}`, "");
   if (summary.length > 40) lines.push(summary, "");

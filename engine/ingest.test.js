@@ -689,3 +689,21 @@ test("时间戳：审核与回滚也走北京时间（不只有写入）", () =>
   assert.match(md, /^reviewed_at: 2026-12-10 04:11:51$/m, "审核痕也是北京时间");
   assert.match(md, /^review_status: approved$/m);
 });
+
+test("派生来源：derived_from 写进头部、原文不动；目标不存在拒绝", () => {
+  const root = tmpRoot();
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src", "long.md"), "# 长条目\n\n原文。\n", "utf8");
+  const before = fs.readFileSync(path.join(root, "src", "long.md"), "utf8");
+
+  const r = ingest({ root, channel: "compress", summary: "压缩产物", content: "压缩后的正文。", derived_from: "src/long.md" });
+  assert.ok(r.file, r.error);
+  const md = fs.readFileSync(r.file, "utf8");
+  assert.match(md, /^derived_from: src\/long\.md$/m);
+  assert.equal(fs.readFileSync(path.join(root, "src", "long.md"), "utf8"), before, "原文不该被改动");
+
+  const bad = ingest({ root, channel: "compress", summary: "缺来源", content: "x", derived_from: "src/不存在.md" });
+  assert.ok(bad.error);
+  assert.match(bad.error, /派生来源/);
+  assert.equal(bad.error.includes("replaces"), false, "报错不该借用改错那套说法");
+});
