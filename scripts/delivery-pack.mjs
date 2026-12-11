@@ -84,7 +84,10 @@ function scanKnowledgeIndex(root, exclude) {
   const byTargetCode = new Map();
   for (const { rel, fm } of files) {
     if (String(fm.get("entry_kind") ?? "").trim().toLowerCase() !== "knowledge") continue;
-    const item = { path: rel, status: reviewStatusOf(fm), fm };
+    // 「候选草稿」的判据是它怎么来的（`event: knowledge_candidate`），不是路径——
+    // 既有知识卡也可能存在 ingest/ 下。搞错这一点，真实数据上会把老卡误报成草稿。
+    const cameFromCandidate = String(fm.get("event") ?? "").trim() === "knowledge_candidate";
+    const item = { path: rel, status: reviewStatusOf(fm), source: cameFromCandidate ? "candidate" : "existing", fm };
     knowledge.push(item);
     columns.total += 1;
     const col = String(fm.get("column") ?? "").trim();
@@ -190,6 +193,11 @@ export function buildDeliveryPack(p = {}) {
   ].join("\n");
 
   // D1
+  const shownDecision = (Array.isArray(decisions) ? decisions : []).find(d => String(d?.case_id ?? "").trim() === shownCase?.case_id) ?? null;
+  const decisionLine = shownDecision
+    ? `选码 ${cell(shownDecision.selected || "—")}${shownDecision.corrected_from ? `（改码自 ${cell(shownDecision.corrected_from)}）` : ""}；确认 ${shownDecision.confirmed === true ? "是" : "否"}`
+    : "（交接包未给这条的决策记录）";
+  const versionMissing = ["workflow", "knowledge", "product", "run_at"].filter(k => !String(version?.[k] ?? "").trim());
   files["D1-任务贯通.md"] = shownCase ? [
     "# D1 · 一条任务贯通",
     "",
@@ -201,9 +209,10 @@ export function buildDeliveryPack(p = {}) {
     `| 召回 Top5 | ${shownCase.candidates.map(cell).join(" / ")} |`,
     `| 真值 | ${cell(shownCase.truth_code)}${shownCase.same_item_rank === 1 || shownCase.code_rank === 1 ? "（第一位命中）" : ""} |`,
     `| 结果 | 编码 ${shownCase.code_rank == null ? "未进池" : "第 " + shownCase.code_rank + " 位"}；同物 ${shownCase.same_item_rank == null ? "未进池" : "第 " + shownCase.same_item_rank + " 位"} |`,
-    `| 版本 | workflow=${version?.workflow ?? "-"} / knowledge=${version?.knowledge ?? "-"} / product=${version?.product ?? "-"} / run_at=${version?.run_at ?? "-"} |`,
+    `| 决策 | ${decisionLine} |`,
+    `| 版本 | workflow=${version?.workflow ?? "-"} / knowledge=${version?.knowledge ?? "-"} / product=${version?.product ?? "-"} / run_at=${version?.run_at ?? "-"}${versionMissing.length ? `（缺：${versionMissing.join("、")}）` : ""} |`,
     "",
-    status.D1 === "ok" ? "" : "> 缺口：生产工作流 ID 与决策记录待接入后补；本段先用用例编号串起输入、召回与真值三段。",
+    status.D1 === "ok" ? "" : "> 缺口：生产工作流 ID 或生产版本待部署负责人提供；本段先用现有标识串起输入、召回、真值与决策四段。",
     "",
   ].join("\n") : "# D1 · 一条任务贯通\n\n没有可用的跑批行，无法成段。\n";
 
@@ -218,8 +227,11 @@ export function buildDeliveryPack(p = {}) {
       return c.type === "same_item_code" && (c.from === (d.correctedFrom || d.candidates[0]) || c.to === d.selected);
     });
     const linked = rel.map(c => ({ cand: c, cards: cardsForCandidate(c, index) }));
+    // 卡分两类：根里原有的知识卡，与后来写进去的候选草稿（都在 ingest/ 下）。
+    // 追溯要说清链到的是哪一类——候选草稿自己挂上键，不等于「追到了需修订的既有卡」。
+    const tag = k => `${k.path}（${k.status}，${k.source === "candidate" ? "候选草稿" : "既有知识卡"}）`;
     const cardLine = linked.length
-      ? linked.map(x => `${cell(describeCandidate(x.cand))} → ${x.cards.length ? x.cards.map(k => `${k.path}（${k.status}）`).join("、") : "无对应卡，需新写"}`).join("<br/>")
+      ? linked.map(x => `${cell(describeCandidate(x.cand))} → ${x.cards.length ? x.cards.map(tag).join("、") : "无对应卡，需新写"}`).join("<br/>")
       : "—";
     return [
       `### ${title}`,
@@ -244,12 +256,23 @@ export function buildDeliveryPack(p = {}) {
     ...rulingBlock("一 · 品牌冲突", rulings.brand, "brand"),
     ...rulingBlock("二 · 同物异码", rulings.recode, "recode"),
     `知识卡现状：${knowledge.knowledgeTotal} 张，生效 ${knowledge.statuses.approved}、草稿 ${knowledge.statuses.draft}、待人审 ${knowledge.statuses.pending}、否掉 ${knowledge.statuses.rejected}、已作废 ${knowledge.statuses.expired}。`,
-    `追溯：本批 ${candidates.length} 条知识候选里 ${candidates.filter(c => cardsForCandidate(c, index).length).length} 条已有对应卡、${candidates.filter(c => !cardsForCandidate(c, index).length).length} 条需新写（按候选的键与卡上的别名／类目／物料码比对，不做模糊匹配）。`,
+    (() => {
+      const all = candidates.map(c => cardsForCandidate(c, index));
+      const existing = all.filter(cards => cards.some(k => k.source !== "candidate")).length;
+      const draftOnly = all.filter(cards => cards.length && cards.every(k => k.source === "candidate")).length;
+      const none = all.filter(cards => !cards.length).length;
+      return `追溯：本批 ${candidates.length} 条知识候选里，${existing} 条链到**既有知识卡**、${draftOnly} 条只链到**候选草稿**、${none} 条需新写（按候选的键与卡上的别名／类目／物料码比对，不做模糊匹配）。候选草稿自己挂上键，不等于追到了需修订的既有卡。`;
+    })(),
     "",
   ].join("\n");
 
   // D4
-  const d4 = ["# D4 · 栏目说明", ""];
+  const d4 = [
+    "# D4 · 栏目说明",
+    "",
+    "> 本文件是**说明材料**，供栏目管理人照着讲；它不代表管理人已经说明过，也不算④已完成。",
+    "",
+  ];
   if (colCheck) {
     d4.push("## 栏目与责任人", "", "| 栏目 | 模板 | 补充人 | 审核人 | 类目 | 规则 |", "|---|---|---|---|---|---|");
     for (const c of columnsCfg) {
@@ -269,6 +292,17 @@ export function buildDeliveryPack(p = {}) {
     ? `共 ${issues.length} 条：` + issues.map(i => `${cell(i.caseId || i.path)}（${i.status}）`).join("、")
     : "没有 MPM 匹配失败的记录。", "");
   d4.push("## 流程三步", "", "1. 草稿：`review_status: draft`；2. 批准：`review: approve` + `snapshot: true` 留快照；3. 回填：`knowledge-columns --backfill` 补栏目归属（没有类目不猜）。", "");
+  // 类目特殊栏目：数据来源与审核责任——给管理人一段能直接照着讲的话。
+  const specialCols = (columnsCfg ?? []).filter(c => String(c?.category ?? "*").trim() !== "*");
+  d4.push("## 类目特殊栏目的数据来源与审核责任", "");
+  if (specialCols.length) {
+    for (const c of specialCols) {
+      d4.push(`- **${cell(c.name)}**（类目：${cell(c.category)}）：数据来源是 MPM 只读的编码、名称与层级，加上既有判定生成的分类初稿；业务只补准入、排除、相邻类目与真实案例。审核责任落在该栏目登记的审核人（${cell((c.reviewers ?? []).join("、")) || "未登记"}）；MPM 编码匹配失败的记录进「类目异常记录」，由这位审核人处理。`);
+    }
+  } else {
+    d4.push("> 栏目配置里没有绑定具体类目的栏目（都是 `*` 兜底）。要讲「类目特殊栏目」，先在配置里加一栏并把 `category` 指向实际类目。", "");
+  }
+  d4.push("");
   files["D4-栏目说明.md"] = d4.join("\n");
 
   // 指标

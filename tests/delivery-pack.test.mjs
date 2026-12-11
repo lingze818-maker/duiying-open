@@ -128,7 +128,7 @@ test("证据包: D3 把候选链到根里已有的卡，找到给路径与审核
   });
   const d3 = pack.files["D3-裁定记录.md"];
   assert.match(d3, /对应知识卡/);
-  assert.match(d3, /knowledge\/alias-a\.md（approved）/, "品牌候选应链到别名卡");
+  assert.match(d3, /knowledge\/alias-a\.md（approved，既有知识卡）/, "品牌候选应链到既有别名卡");
   assert.match(d3, /追溯：本批/);
 });
 
@@ -190,4 +190,65 @@ test("证据包: D1 只给业务任务号时标部分，并注明不是生产工
   });
   assert.equal(ok.status.D1, "ok");
   assert.match(ok.files["D1-任务贯通.md"], /WF-777（生产工作流 ID）/);
+});
+
+test("证据包: D1 带决策段；版本齐全时不标缺", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, workflowMap: { A: "WF-1" },
+  });
+  const d1 = pack.files["D1-任务贯通.md"];
+  assert.match(d1, /\| 决策 \| 选码 C001/, "决策段要列出选码");
+  assert.match(d1, /确认 是/);
+  assert.equal(/缺：/.test(d1), false, "四段版本齐全时不该标缺");
+});
+
+test("证据包: D3 区分既有知识卡与候选草稿", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  // 根里只有一张由候选写出的草稿（event: knowledge_candidate），没有既有别名卡
+  put(root, "ingest/knowledge/draft.md", [
+    "---", "entry_kind: knowledge", "review_status: draft", "event: knowledge_candidate",
+    "alias: 甲牌", "relation_type: exact", "relation_target: products/001.md", "---", "",
+    "# 候选草稿", "", "内容。", "",
+  ].join("\n"));
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE,
+  });
+  const d3 = pack.files["D3-裁定记录.md"];
+  assert.match(d3, /ingest\/knowledge\/draft\.md（draft，候选草稿）/, "草稿要标成候选草稿");
+  assert.match(d3, /只链到\*\*候选草稿\*\*/, "追溯汇总要分开统计");
+});
+
+test("证据包: D4 带说明材料声明；有类目特殊栏目时给出数据来源与审核责任", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const cols = [
+    { name: "通用栏", template: "product_basic", contributors: ["zhang"], reviewers: ["wiki"], category: "*" },
+    { name: "虚构类目栏", template: "category_special", contributors: ["zhang"], reviewers: ["wiki"], category: "虚构类目甲" },
+  ];
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: cols, workspace: WORKSPACE,
+  });
+  const d4 = pack.files["D4-栏目说明.md"];
+  assert.match(d4, /说明材料/, "要写明这只是说明材料");
+  assert.match(d4, /不代表管理人已经说明过/);
+  assert.match(d4, /## 类目特殊栏目的数据来源与审核责任/);
+  assert.match(d4, /虚构类目栏/);
+  assert.match(d4, /MPM 只读的编码、名称与层级/);
+  assert.match(d4, /wiki/);
+
+  // 只有 * 兜底栏时，明说没法讲这一节
+  const onlyStar = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: [cols[0]], workspace: WORKSPACE,
+  });
+  assert.match(onlyStar.files["D4-栏目说明.md"], /没有绑定具体类目的栏目/);
 });
