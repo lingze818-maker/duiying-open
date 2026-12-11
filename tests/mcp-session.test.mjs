@@ -179,7 +179,9 @@ test("MCP tools/list 含 session_archive，stdio 可调用", () => {
   assert.equal(msgs[1].result.serverInfo.name, "duiying-memory");
   assert.equal(msgs[1].result.serverInfo.version, "0.5.0-enterprise-preview");
   const names = msgs[2].result.tools.map(tool => tool.name);
-  assert.deepEqual(names, ["memory_surface", "memory_doctor", "memory_ingest", "session_archive"]);
+  // 核心四件顺序固定；装了扩展件（extensions/compress）时只在后面追加。
+  assert.deepEqual(names.slice(0, 4), ["memory_surface", "memory_doctor", "memory_ingest", "session_archive"]);
+  assert.equal(names.every(n => ["memory_surface", "memory_doctor", "memory_ingest", "session_archive", "memory_compress"].includes(n)), true, "工具表出现未预期的名字：" + names.join(","));
   const ingest = msgs[2].result.tools.find(item => item.name === "memory_ingest");
   assert.match(ingest.description, /都不给，仍是只追加/);
   assert.match(ingest.description, /只给其中一个会拒绝，并且不改库/);
