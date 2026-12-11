@@ -45,7 +45,7 @@ test("证据包: 给全输入时四条基准都完成，六个文件齐", () => 
   corpus(root, truthRoot);
   const pack = buildDeliveryPack({
     root, truthRoot, runs: RUNS, version: VERSION,
-    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, taskMap: { A: "TASK-001" },
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, workflowMap: { A: "WF-901" },
   });
   assert.deepEqual(Object.keys(pack.files).sort(), ["00-README.md", "D1-任务贯通.md", "D2-回归表.md", "D3-裁定记录.md", "D4-栏目说明.md", "metrics.md"]);
   assert.equal(pack.status.D1, "ok");
@@ -54,7 +54,7 @@ test("证据包: 给全输入时四条基准都完成，六个文件齐", () => 
   assert.equal(pack.status.D4, "ok");
 
   assert.match(pack.files["00-README.md"], /D1 任务贯通 \| 完成/);
-  assert.match(pack.files["D1-任务贯通.md"], /TASK-001/);
+  assert.match(pack.files["D1-任务贯通.md"], /WF-901（生产工作流 ID）/);
   assert.match(pack.files["D2-回归表.md"], /同物/);
   assert.match(pack.files["D2-回归表.md"], /编码/);
   assert.match(pack.files["D3-裁定记录.md"], /品牌冲突/);
@@ -93,7 +93,7 @@ test("证据包: 写盘后文件都在，内容可读", () => {
   const root = tmp();
   const truthRoot = path.join(root, "_truth");
   corpus(root, truthRoot);
-  const pack = buildDeliveryPack({ root, truthRoot, runs: RUNS, version: VERSION, decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, taskMap: { A: "T1" } });
+  const pack = buildDeliveryPack({ root, truthRoot, runs: RUNS, version: VERSION, decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, workflowMap: { A: "WF-1" } });
   const out = path.join(root, "pack");
   const written = writeDeliveryPack(pack, out);
   assert.equal(written.length, 6);
@@ -168,4 +168,26 @@ test("证据包: 别名卡整串叫法、关系卡按目标码，都能被 D3 �
   const d3 = pack.files["D3-裁定记录.md"];
   assert.match(d3, /alias-whole\.md/, "整串叫法应命中别名卡");
   assert.match(d3, /recode-c002\.md/, "关系卡应按目标码被认出");
+});
+
+test("证据包: D1 只给业务任务号时标部分，并注明不是生产工作流 ID", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, taskMap: { A: "TASK-777" },
+  });
+  assert.equal(pack.status.D1, "partial", "任务号不等于生产工作流 ID");
+  assert.match(pack.files["D1-任务贯通.md"], /TASK-777（业务任务号，不是生产工作流 ID）/);
+  assert.match(pack.files["00-README.md"], /部分（只有业务任务号，缺生产工作流 ID）/);
+
+  // 给了生产工作流 ID 才算完成。
+  const ok = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE,
+    taskMap: { A: "TASK-777" }, workflowMap: { A: "WF-777" },
+  });
+  assert.equal(ok.status.D1, "ok");
+  assert.match(ok.files["D1-任务贯通.md"], /WF-777（生产工作流 ID）/);
 });

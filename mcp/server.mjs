@@ -96,7 +96,7 @@ const TOOLS = [
         alias: { type: "string", description: "可选：别名卡上「人平时怎么叫它」，逗号分隔。写了别名必须同时给 relation_type 与 relation_target——检索时用这些叫法去命中目标条目。只有同物类关系（exact／recode／temp_to_formal／pack_diff）算别名，条目还得是 approved 才生效" },
         column: { type: "string", description: "可选：知识卡归属的共创栏目名。栏目配置在授权根的 knowledge-columns.json，栏目名与其中一栏对上，人审时才找得到该找谁" },
         category: { type: "string", description: "可选：类目。知识卡按类目归档，栏目回填与证据包链卡都按它匹配；写类目规则卡时应当带上" },
-        rule: { type: "string", enum: ["brand_pinned", "model_lock", "low_confidence_refuse", "require_exact_code"], description: "可选：规则卡声明的约束（只写在 knowledge 条目上）。brand_pinned＝客方指定品牌时主推不得换牌；model_lock＝给了精确型号时型号硬约束；low_confidence_refuse＝输入置信度低于阈值时应拒答；require_exact_code＝输入给了精确编码时推荐码必须就是它。审核通过且归属某栏目后在知识侧生效" },
+        rule: { type: "string", enum: ["brand_pinned", "model_lock", "low_confidence_refuse", "require_exact_code", "category_tendency"], description: "可选：规则卡声明的约束（只写在 knowledge 条目上）。brand_pinned＝客方指定品牌时主推不得换牌；model_lock＝给了精确型号时型号硬约束；low_confidence_refuse＝输入置信度低于阈值时应拒答；require_exact_code＝输入给了精确编码时推荐码必须就是它；category_tendency＝这一类通常选某品牌（倾向不是约束，不进违规判定，品牌走 rule_args 的 to）。审核通过且归属某栏目后在知识侧生效" },
         rule_args: { type: "string", description: "可选：规则参数，格式 k=v;k=v（分号分隔）。如 low_confidence_refuse 的 min=0.6。必须与 rule 同用" },
         applies_to: { type: "string", description: "可选：规则适用范围，格式 k=v;k=v。如 category=某类目 或 brand=某品牌；不写表示不限条件。必须与 rule 同用" },
         snapshot: { type: "boolean", description: "与 review: approve 同用：批准的同时留一版快照（历史不删、可回滚）。快照不上检索面，也不进知识统计；默认不留" },

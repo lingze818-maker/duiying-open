@@ -3,7 +3,7 @@
  * scripts/metrics-report.mjs — 对影构件指标报告（对齐稿 v0.2 的 14 条）。
  *
  * 只评对影自己：指标的分子分母都以对影的输入/输出为准，真值取业务金标，
- * 不需要 IQS 上线、不需要采购采纳记录。口径定义见 docs/specs/enterprise-eval-loop.md 2.7。
+ * 不需要 上游系统上线、不需要采购采纳记录。口径定义见 docs/specs/enterprise-eval-loop.md 2.7。
  *
  * 复用现有件，不另算第二遍：
  * - 召回组 S1–S4：直接用 `evaluate()` 的 metrics 与 rows（真值+跑批的同一套算法）。

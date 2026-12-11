@@ -7,7 +7,7 @@
  * - D3 裁定记录：从决策记录里挑一条品牌冲突、一条同物异码，串「输入 → Top5 → 选码 →
  *   知识候选」，链到根里的卡与审核状态；
  * - D4 栏目说明：栏目配置校验 + 知识卡状态 + 栏目归属 + MPM 异常（复用 columns.mjs）；
- * - D1 任务贯通：给 `--task-map`（case_id → 任务号/工作流 ID）才串得起来，没给就写明缺什么。
+ * - D1 任务贯通：`--workflow-map`（case_id → 生产工作流 ID）才算完成；只给 `--task-map`（业务任务号）标部分。
  * 另附 metrics.md（复用 metrics-report）。
  *
  * 证据包只留聚合与结论，不留原文；含真实数据的包写在仓外。
@@ -15,7 +15,7 @@
  *   node scripts/delivery-pack.mjs --root <语料根> --truth <真值根> --runs <跑批.json> \
  *        --version '{"workflow":"…","knowledge":"…","product":"…","run_at":"…"}' \
  *        [--decisions <决策.json>] [--columns <columns.json>] [--workspace <workspace.json>] \
- *        [--task-map <任务号.json>] [--out <目录>]
+ *        [--workflow-map <工作流.json>] [--task-map <任务号.json>] [--out <目录>]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -141,7 +141,7 @@ function cardsForCandidate(c, index) {
  * files: { "00-README.md": "...", ... }；status: 四条基准各自的状态。
  */
 export function buildDeliveryPack(p = {}) {
-  const { root, truthRoot, runs, version, decisions, columns, workspace, taskMap, exclude } = p;
+  const { root, truthRoot, runs, version, decisions, columns, workspace, taskMap, workflowMap, exclude } = p;
   const evaluation = evaluate({ truthRoot, runs, version });
   const knowledge = scanKnowledge({ root, exclude });
   const metrics = buildMetrics({ root, truthRoot, runs, version, exclude });
@@ -156,8 +156,14 @@ export function buildDeliveryPack(p = {}) {
   const eligible = evaluation.rows.filter(r => r.strict_eligible);
   const shownCase = eligible.find(r => r.code_hit_top5) ?? eligible[0] ?? evaluation.rows[0] ?? null;
 
+  // D1 要的是「生产工作流 ID」，业务任务号（taskMap）只能算部分——
+  // 两者都不给时按缺处理。给了任务号就判完成，判定会偏宽。
+  const caseId = shownCase?.case_id;
+  const workflowId = String(workflowMap?.[caseId] ?? "").trim();
+  const taskNo = String(taskMap?.[caseId] ?? "").trim();
+
   const status = {
-    D1: shownCase && taskMap && taskMap[shownCase.case_id] ? "ok" : (shownCase ? "partial" : "missing"),
+    D1: shownCase && workflowId ? "ok" : (shownCase ? "partial" : "missing"),
     D2: "ok",
     D3: rulings.brand && rulings.recode ? "ok" : (rulings.brand || rulings.recode ? "partial" : "missing"),
     D4: colCheck ? (colCheck.ok ? "ok" : "partial") : "missing",
@@ -174,7 +180,7 @@ export function buildDeliveryPack(p = {}) {
     "",
     "| 基准 | 状态 | 说明 |",
     "|---|---|---|",
-    `| D1 任务贯通 | ${status.D1 === "ok" ? "完成" : status.D1 === "partial" ? "部分（缺生产工作流 ID）" : "缺"} | 用任务号串输入→召回→决策；工作流 ID 待接入时补 |`,
+    `| D1 任务贯通 | ${status.D1 === "ok" ? "完成" : status.D1 === "partial" ? "部分（只有业务任务号，缺生产工作流 ID）" : "缺"} | 用生产工作流 ID 串输入→召回→决策；只给任务号时标部分 |`,
     `| D2 回归表 | 完成 | 见 D2-回归表.md，含双口径与逐例差异 |`,
     `| D3 裁定记录 | ${status.D3 === "ok" ? "完成（两条）" : status.D3 === "partial" ? "部分（只有一条）" : "缺（没给决策记录）"} | 品牌冲突 + 同物异码各一条 |`,
     `| D4 栏目说明 | ${status.D4 === "ok" ? "完成" : status.D4 === "partial" ? "配置有问题，见明细" : "缺（没给栏目配置）"} | 栏目/模板/人 + 状态 + 归属 + 异常 |`,
@@ -189,7 +195,7 @@ export function buildDeliveryPack(p = {}) {
     "",
     "| 段 | 内容 |",
     "|---|---|",
-    `| 任务标识 | ${cell(taskMap?.[shownCase.case_id] ?? "（交接包未给工作流 ID；当前用 case_id 代替）")} |`,
+    `| 任务标识 | ${cell(workflowId ? `${workflowId}（生产工作流 ID）` : (taskNo ? `${taskNo}（业务任务号，不是生产工作流 ID）` : "（交接包未给工作流 ID；当前用 case_id 代替）"))} |`,
     `| 用例 | ${cell(shownCase.case_id)} |`,
     `| 输入 | ${cell(shownCase.input ?? "—")} |`,
     `| 召回 Top5 | ${shownCase.candidates.map(cell).join(" / ")} |`,
@@ -315,8 +321,10 @@ async function main() {
   const workspace = workspaceFile ? readJson(workspaceFile, "权限表") : null;
   const taskMapFile = arg("--task-map");
   const taskMap = taskMapFile ? readJson(taskMapFile, "任务号映射") : null;
+  const workflowMapFile = arg("--workflow-map");
+  const workflowMap = workflowMapFile ? readJson(workflowMapFile, "工作流映射") : null;
 
-  const pack = buildDeliveryPack({ root, truthRoot, runs, version, decisions, columns, workspace, taskMap });
+  const pack = buildDeliveryPack({ root, truthRoot, runs, version, decisions, columns, workspace, taskMap, workflowMap });
   const written = writeDeliveryPack(pack, outDir);
   for (const f of written) process.stdout.write(`✓ ${f}\n`);
   const miss = Object.entries(pack.status).filter(([, v]) => v !== "ok").map(([k, v]) => `${k}:${v}`);
