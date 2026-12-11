@@ -40,6 +40,29 @@ const DEFAULT_ROOTS = (process.env.DUIYING_ROOTS || process.cwd())
 const DEFAULT_EXCLUDE = (process.env.DUIYING_EXCLUDE || "")
   .split(";").map(s => s.trim()).filter(Boolean);
 
+// ---- 扩展件软加载 ----
+// 装了 extensions/compress 就多一个工具；目录不在或加载失败，保持原来的工具集、行为逐位不变。
+let extTools = [];
+let extCall = null;
+
+/** 尝试加载扩展件。返回 { loaded, names }；任何失败都当作「没装」。 */
+export async function loadExtensions() {
+  try {
+    const mod = await import("../extensions/compress/mcp/register.mjs");
+    if (Array.isArray(mod.tools) && mod.tools.length && typeof mod.call === "function") {
+      extTools = mod.tools;
+      extCall = mod.call;
+      return { loaded: true, names: extTools.map(t => t.name) };
+    }
+  } catch { /* 没装或加载失败：忽略 */ }
+  return { loaded: false, names: [] };
+}
+
+/** 当前可见的工具表：核心四件 + 已加载的扩展件。 */
+export function allTools() {
+  return [...TOOLS, ...extTools];
+}
+
 // ---- 工具定义 ----
 const TOOLS = [
   {
@@ -269,6 +292,11 @@ function asBool(v, envName, fallback) {
 }
 
 export async function callTool(name, args, hooks = {}) {
+  // 扩展件先接：只有它声明过、且不是核心工具名时才处理。
+  if (extCall && !TOOLS.some(t => t.name === name)) {
+    const out = await extCall(name, args, hooks);
+    if (out) return out;
+  }
   // hooks.nowMs 只给测试钉死检索时刻，不是 MCP 参数。
   const vectorSource = hooks.vectorSource === undefined
     ? duiyingExtensions.vectorCandidateSource
@@ -412,7 +440,7 @@ export async function callTool(name, args, hooks = {}) {
 function startStdio() {
 let buffer = "";
 process.stdin.setEncoding("utf8");
-let chain = Promise.resolve();
+let chain = loadExtensions();
 process.stdin.on("data", chunk => {
   buffer += chunk;
   let idx;
@@ -456,7 +484,7 @@ async function handleMessage(line) {
     return;
   }
   if (method === "tools/list") {
-    send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+    send({ jsonrpc: "2.0", id, result: { tools: allTools() } });
     return;
   }
   if (method === "tools/call") {
