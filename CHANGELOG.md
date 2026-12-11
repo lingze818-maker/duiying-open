@@ -17,6 +17,11 @@
 
 `package.json` 为 `0.5.0-enterprise-preview`。这个预览号尚未另打新标签，本节不写发布日期。下面是 0.4.0 标签之后已经合入 main 的变更。CLI 文本引擎行、JSON 字段 `engine`（`duiying-open/0.5.0-enterprise-preview`）与 MCP `serverInfo.version` 仍从 `package.json` 读取。
 
+### 2026-12-12 合入（性能基准与对接文档）
+
+- **检索性能基准**：`scripts/bench.mjs` 现场生成虚构商品库（假品牌、假类目、假型号，不读真实数据），量「库规模 × 查询类型 × 联想扩散」的延迟，出中位／P95／最小／最大；只调 `search()`，不加缓存、不改排序。跑完自动删临时库（`--keep` 保留）；装了 `minisearch` 时 `--index` 另量索引模式，不装则明说退回全量扫描。`docs/企业运维.md` 补「检索性能基准（可选）」一节写清读法（单进程同步无缓存、吞吐 ≈ 1000 / 中位 × 进程数、库规模是最大变量）。本机 2000 条：带联想扩散约 3.0–3.2 秒、关扩散约 0.5–0.6 秒。
+- **对接指南**：`docs/对接指南.md` 把评测闭环与知识闭环接成一条端到端路径——离线批处理（`import-q02` → `acceptance-dry-run` → 周报／指标／证据包）、在线对接（`/api/search` 诊断、`/api/memory` 审核）、可选的「对影自己检索」对比路径，以及产物与 D1–D4 的对应和上游需提供的五项清单。不新增代码，每条命令都是仓库里已有的脚本与接口。
+
 ### 2026-12-11 合入（评测闭环与知识闭环）
 
 - **同物关系八类与错误关系沉默**：`relation_type` 受控八类（`exact`／`recode`／`temp_to_formal`／`pack_diff`／`variant_config`／`business_alt`／`wrong`／`obsolete`），`wrong`／`obsolete` 并入检索主路径既有的沉默集合——自己不上检索面，也不参与联想扩散、不把邻居带出。关系只写在 `knowledge` 条目上；关系目标的报错按「关系目标」说，不指向改错删除那套 `replaces`。`pack_diff` 要调用方确认包装可换算才计入同物命中，`business_alt` 单列统计。
