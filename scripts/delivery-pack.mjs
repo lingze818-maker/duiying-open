@@ -4,10 +4,11 @@
  *
  * 四条基准（交接说明 §5）里，哪些现在能出真数、哪些还缺现场输入，一次说清：
  * - D2 回归表：直接 `renderReport(evaluate(...))`——不重算；
- * - D3 裁定记录：从决策记录里挑一条品牌冲突、一条同物异码，串「输入 → Top5 → 选码 →
- *   知识候选」，链到根里的卡与审核状态；
+ * - D3 裁定记录：只从已确认的采购裁定里挑一条品牌冲突、一条同物异码，串「输入 → Top5 →
+ *   选码 → 知识候选」，链到根里的卡与审核状态。历史基线（source: baseline）不是采购裁定，不拿来当样例。
  * - D4 栏目说明：栏目配置校验 + 知识卡状态 + 栏目归属 + MPM 异常（复用 columns.mjs）；
  * - D1 任务贯通：`--workflow-map`（case_id → 生产工作流 ID）才算完成；只给 `--task-map`（业务任务号）标部分。
+ *   工作流 ID 或版本四段写成占位（待提供、N/A、暂无、带句号的「待提供。」等）不算完成。版本字段为空也出包，并标成缺失。
  * 另附 metrics.md（复用 metrics-report）。
  *
  * 证据包只留聚合与结论，不留原文；含真实数据的包写在仓外。
@@ -29,6 +30,80 @@ import { reviewStatusOf } from "../engine/lib.mjs";
 
 const cell = v => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 
+const VERSION_KEYS = ["workflow", "knowledge", "product", "run_at"];
+
+/** 整段就是占位记号（大小写不敏感）。不含数字的真实版本（如 release）不在此列。 */
+const LATIN_PLACEHOLDERS = new Set([
+  "unspecified", "tbd", "tba", "todo", "unknown", "none", "null", "nil",
+  "undefined", "placeholder", "changeme", "fixme", "wip",
+  "n/a", "na", "n.a",
+  "xxx", "xxxx",
+  "-", "—", "–", "－", "―",
+  "/", "\\",
+  "tobedetermined", "tobedecided", "tobeprovided", "tobeconfirmed", "tobefilled",
+]);
+
+/** 整段就是「还没给」的中文说法。不按「无」「未」做前缀，避免把「未来…」「无印…」误判。 */
+const CHINESE_PLACEHOLDERS = new Set([
+  "待提供", "未提供", "未给出", "待定", "待补", "待填", "待填写", "待补充", "待确认",
+  "暂无", "暂缺", "无", "没有", "空", "缺失", "缺", "未填", "未填写", "未知", "不详",
+  "待部署负责人提供", "待负责人提供", "待生产版本", "待工作流",
+  "无数据", "无版本", "暂无数据", "没有数据", "尚未提供", "待补齐", "待完善",
+]);
+
+function foldWidth(s) {
+  return String(s ?? "")
+    .replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/\u3000/g, " ");
+}
+
+/** 剥掉包裹用的引号括号，以及句末标点（「待提供。」仍是待提供）。不动中间的点、斜杠、连字符。 */
+function peelPlaceholder(s) {
+  let cur = s.trim();
+  for (let i = 0; i < 4; i++) {
+    const next = cur
+      .replace(/^[\s"'“”‘’「」『』（()\[\]【】<>《》]+/, "")
+      .replace(/[\s"'“”‘’「」『』（()\[\]【】<>《》]+$/, "")
+      .replace(/[。．.，,;；:：!！?？、…·]+$/, "")
+      .trim();
+    if (next === cur) return cur;
+    cur = next;
+  }
+  return cur;
+}
+
+/**
+ * 这个值是不是占位，而不是生产版本或生产工作流 ID。
+ * 空字符串不算占位（调用方另按「缺失」处理）。
+ * 只认整段：词表精确匹配，或没有拉丁字母/数字、且以「待/未/暂/尚 + 状态动词」开头的短句。
+ * 带数字或结构化 ID（wf-1、WF-901、0.5.0-enterprise-preview、日期）不会命中。
+ */
+export function isPlaceholderValue(value) {
+  const raw = foldWidth(value).trim();
+  if (!raw) return false;
+  const peeled = peelPlaceholder(raw);
+  if (!peeled) return true;
+  if (/^[-—–－―?？*]+$/.test(peeled)) return true;
+  const squashed = peeled.replace(/\s+/g, "");
+  const lower = squashed.toLowerCase();
+  if (LATIN_PLACEHOLDERS.has(lower)) return true;
+  if (CHINESE_PLACEHOLDERS.has(squashed)) return true;
+  if (/[A-Za-z0-9]/.test(squashed)) return false;
+  if (squashed.length > 40) return false;
+  return /^(?:待(?:提供|定|补齐|补|填写|填|确认|部署|负责人|生产|给出|补充|完善|输入|录入|发布|上线|指定)|未(?:提供|给出|填写|填|知|定|指定|发布)|暂(?:无|缺)|尚(?:未|无|待))/.test(squashed);
+}
+
+function versionSource(version) {
+  return version && typeof version === "object" && !Array.isArray(version) ? version : {};
+}
+
+function versionText(v) {
+  const s = String(v ?? "").trim();
+  if (!s) return "（缺）";
+  if (isPlaceholderValue(s)) return `${s}（占位）`;
+  return s;
+}
+
 /** 决策记录里的字段，容忍 input / 顶层两种写法。 */
 function facts(d) {
   const input = d?.input ?? {};
@@ -46,15 +121,34 @@ function facts(d) {
 }
 
 /**
+ * 采购裁定：来源不是历史基线，并且已经确认。
+ * 没写 source、但 confirmed 为 true 的旧记录仍算采购裁定（JSON 导入会补上 source: actual）。
+ * source 为 baseline 的一律不算，即使误标了 confirmed——基线不是采购确认。
+ */
+function isProcurementRuling(d) {
+  if (String(d?.source ?? "").trim() === "baseline") return false;
+  return d?.confirmed === true;
+}
+
+/**
  * 从决策里挑一条「品牌被换」与一条「同物异码」，优先取不同用例——
  * 一条裁定往往同时落两类，证据包要的是两条各自独立、能分开讲的样例。
+ * 只从采购裁定里挑。历史基线不进样例，也不因为排在前面就被优先选中。
  */
 export function pickRulings(decisions = []) {
-  const list = (Array.isArray(decisions) ? decisions : []).map(facts).filter(d => d.caseId);
-  const brand = list.find(d => d.inputBrand && d.selectedBrand && d.inputBrand.toLowerCase() !== d.selectedBrand.toLowerCase()) || null;
+  const raw = Array.isArray(decisions) ? decisions : [];
+  const list = raw.map(d => ({
+    ...facts(d),
+    source: String(d?.source ?? "").trim(),
+    confirmed: d?.confirmed === true,
+  })).filter(d => d.caseId);
+  const procurement = list.filter(isProcurementRuling);
+  const baselineCount = list.filter(d => d.source === "baseline").length;
+  const brand = procurement.find(d => d.inputBrand && d.selectedBrand && d.inputBrand.toLowerCase() !== d.selectedBrand.toLowerCase()) || null;
   const isRecode = d => (d.correctedFrom || d.candidates[0]) && d.selected && (d.correctedFrom || d.candidates[0]) !== d.selected;
-  const recode = list.find(d => d.caseId !== brand?.caseId && isRecode(d)) || null;
-  return { brand, recode };
+  const recode = procurement.find(d => d.caseId !== brand?.caseId && isRecode(d)) || null;
+  const baselineOnly = list.length > 0 && baselineCount === list.length;
+  return { brand, recode, baselineOnly, baselineCount };
 }
 
 /**
@@ -145,9 +239,10 @@ function cardsForCandidate(c, index) {
  */
 export function buildDeliveryPack(p = {}) {
   const { root, truthRoot, runs, version, decisions, columns, workspace, taskMap, workflowMap, exclude } = p;
-  const evaluation = evaluate({ truthRoot, runs, version });
+  // 版本字段为空时评测命令会拒绝出表。证据包仍要落盘，并把空字段标成缺失，所以这里允许空版本通过，不填假值。
+  const evaluation = evaluate({ truthRoot, runs, version, allowIncompleteVersion: true });
   const knowledge = scanKnowledge({ root, exclude });
-  const metrics = buildMetrics({ root, truthRoot, runs, version, exclude });
+  const metrics = buildMetrics({ root, truthRoot, runs, version, exclude, allowIncompleteVersion: true });
   const rulings = pickRulings(decisions);
   const columnsCfg = Array.isArray(columns) ? columns : null;
   const colCheck = columnsCfg ? validateColumns(columnsCfg, workspace ?? {}) : null;
@@ -159,27 +254,45 @@ export function buildDeliveryPack(p = {}) {
   const eligible = evaluation.rows.filter(r => r.strict_eligible);
   const shownCase = eligible.find(r => r.code_hit_top5) ?? eligible[0] ?? evaluation.rows[0] ?? null;
 
-  // D1 要的是「生产工作流 ID」，业务任务号（taskMap）只能算部分——
-  // 两者都不给时按缺处理。给了任务号就判完成，判定会偏宽。
+  // D1 要的是「生产工作流 ID」。业务任务号只能算部分；占位词（待提供、N/A…）也不算 ID。
   const caseId = shownCase?.case_id;
-  const workflowId = String(workflowMap?.[caseId] ?? "").trim();
+  const workflowRaw = String(workflowMap?.[caseId] ?? "").trim();
+  const workflowIsPlaceholder = isPlaceholderValue(workflowRaw);
+  const workflowId = workflowRaw && !workflowIsPlaceholder ? workflowRaw : "";
   const taskNo = String(taskMap?.[caseId] ?? "").trim();
+  const taskIdent = workflowId
+    ? `${workflowId}（生产工作流 ID）`
+    : workflowIsPlaceholder
+      ? `${workflowRaw}（占位，不是生产工作流 ID）`
+      : taskNo
+        ? `${taskNo}（业务任务号，不是生产工作流 ID）`
+        : "（交接包未给工作流 ID；当前用 case_id 代替）";
 
-  // 版本四段要真有值：空着或写「待提供/unspecified」这类占位都不算生产版本。
-  const PLACEHOLDER = /^(待提供|未提供|未给出|unspecified|待定|待补|tbd|unknown|todo|-|—)$/i;
-  const versionKeys = ["workflow", "knowledge", "product", "run_at"];
-  const versionMissingKeys = versionKeys.filter(k => {
-    const v = String(version?.[k] ?? "").trim();
-    return !v || PLACEHOLDER.test(v);
+  // 版本四段要真有值：空着，或写成占位（含「待提供。」「N/A」「暂无」「待部署负责人提供」），都不算生产版本。
+  const verSrc = versionSource(version);
+  const versionMissingKeys = VERSION_KEYS.filter(k => {
+    const v = String(verSrc[k] ?? "").trim();
+    return !v || isPlaceholderValue(v);
   });
+  const versionBlankKeys = VERSION_KEYS.filter(k => !String(verSrc[k] ?? "").trim());
   const versionReal = versionMissingKeys.length === 0;
   const d1Gaps = [];
   if (!workflowId) d1Gaps.push("生产工作流 ID");
   if (versionMissingKeys.length) d1Gaps.push("生产版本（" + versionMissingKeys.join("、") + "）");
+  const versionBits = VERSION_KEYS.map(k => `${k}=${versionText(verSrc[k])}`).join(" · ");
+  const versionCellLine = VERSION_KEYS.map(k => `${k}=${versionText(verSrc[k])}`).join(" / ");
+
+  const d3Label = rulings.brand && rulings.recode
+    ? "完成（两条）"
+    : (rulings.brand || rulings.recode)
+      ? "部分（只有一条）"
+      : rulings.baselineOnly
+        ? "缺（只有历史基线，没有采购裁定）"
+        : "缺（没给决策记录）";
 
   const status = {
     D1: shownCase && workflowId && versionReal ? "ok" : (shownCase ? "partial" : "missing"),
-    D2: "ok",
+    D2: versionBlankKeys.length ? "partial" : "ok",
     D3: rulings.brand && rulings.recode ? "ok" : (rulings.brand || rulings.recode ? "partial" : "missing"),
     D4: colCheck ? (colCheck.ok ? "ok" : "partial") : "missing",
   };
@@ -189,15 +302,15 @@ export function buildDeliveryPack(p = {}) {
   files["00-README.md"] = [
     "# 交付证据包",
     "",
-    `版本：workflow=${version?.workflow ?? "-"} · knowledge=${version?.knowledge ?? "-"} · product=${version?.product ?? "-"} · run_at=${version?.run_at ?? "-"}`,
+    `版本：${versionBits}`,
     "",
     `口径：真值 ${evaluation.total} 条，严格口径 ${eligible.length} 条；分母一律是严格口径（覆盖率除外）。`,
     "",
     "| 基准 | 状态 | 说明 |",
     "|---|---|---|",
     `| D1 任务贯通 | ${status.D1 === "ok" ? "完成" : status.D1 === "partial" ? `部分（缺：${d1Gaps.join("、")}）` : "缺"} | 用生产工作流 ID 与生产版本串输入→召回→决策；占位值不算 |`,
-    `| D2 回归表 | 完成 | 见 D2-回归表.md，含双口径与逐例差异 |`,
-    `| D3 裁定记录 | ${status.D3 === "ok" ? "完成（两条）" : status.D3 === "partial" ? "部分（只有一条）" : "缺（没给决策记录）"} | 品牌冲突 + 同物异码各一条 |`,
+    `| D2 回归表 | ${status.D2 === "ok" ? "完成" : "部分（版本字段为空，未填假版本）"} | 见 D2-回归表.md，含双口径与逐例差异 |`,
+    `| D3 裁定记录 | ${d3Label} | 品牌冲突 + 同物异码各一条；只认采购裁定，历史基线不算 |`,
     `| D4 栏目说明 | ${status.D4 === "ok" ? "完成" : status.D4 === "partial" ? "配置有问题，见明细" : "缺（没给栏目配置）"} | 栏目/模板/人 + 状态 + 归属 + 异常 |`,
     "",
     "本包只留聚合与结论，不留原文；含真实数据的包不随仓库分发。",
@@ -209,31 +322,38 @@ export function buildDeliveryPack(p = {}) {
   const decisionLine = shownDecision
     ? `选码 ${cell(shownDecision.selected || "—")}${shownDecision.corrected_from ? `（改码自 ${cell(shownDecision.corrected_from)}）` : ""}${shownDecision.source === "baseline" ? "，来源：历史基线（不是采购确认）" : (shownDecision.source === "actual" ? "，来源：采购实际选码" : "")}；确认 ${shownDecision.confirmed === true && shownDecision.source !== "baseline" ? "是" : "否"}`
     : "（交接包未给这条的决策记录）";
-  const versionMissing = ["workflow", "knowledge", "product", "run_at"].filter(k => !String(version?.[k] ?? "").trim() || PLACEHOLDER.test(String(version?.[k] ?? "").trim()));
   files["D1-任务贯通.md"] = shownCase ? [
     "# D1 · 一条任务贯通",
     "",
     "| 段 | 内容 |",
     "|---|---|",
-    `| 任务标识 | ${cell(workflowId ? `${workflowId}（生产工作流 ID）` : (taskNo ? `${taskNo}（业务任务号，不是生产工作流 ID）` : "（交接包未给工作流 ID；当前用 case_id 代替）"))} |`,
+    `| 任务标识 | ${cell(taskIdent)} |`,
     `| 用例 | ${cell(shownCase.case_id)} |`,
     `| 输入 | ${cell(shownCase.input ?? "—")} |`,
     `| 召回 Top5 | ${shownCase.candidates.map(cell).join(" / ")} |`,
     `| 真值 | ${cell(shownCase.truth_code)}${shownCase.same_item_rank === 1 || shownCase.code_rank === 1 ? "（第一位命中）" : ""} |`,
     `| 结果 | 编码 ${shownCase.code_rank == null ? "未进池" : "第 " + shownCase.code_rank + " 位"}；同物 ${shownCase.same_item_rank == null ? "未进池" : "第 " + shownCase.same_item_rank + " 位"} |`,
     `| 决策 | ${decisionLine} |`,
-    `| 版本 | workflow=${version?.workflow ?? "-"} / knowledge=${version?.knowledge ?? "-"} / product=${version?.product ?? "-"} / run_at=${version?.run_at ?? "-"}${versionMissing.length ? `（缺：${versionMissing.join("、")}）` : ""} |`,
+    `| 版本 | ${versionCellLine}${versionMissingKeys.length ? `（缺：${versionMissingKeys.join("、")}）` : ""} |`,
     "",
-    status.D1 === "ok" ? "" : `> 缺口：${d1Gaps.join("、")}待部署负责人提供；占位值（待提供/unspecified 之类）不算生产版本。本段先用现有标识串起输入、召回、真值与决策四段。`,
+    status.D1 === "ok" ? "" : `> 缺口：${d1Gaps.join("、")}。待部署负责人提供。占位值（待提供、N/A、暂无、unspecified，以及带句号的写法）不算生产工作流 ID，也不算生产版本。本段先用现有标识串起输入、召回、真值与决策四段。`,
     "",
   ].join("\n") : "# D1 · 一条任务贯通\n\n没有可用的跑批行，无法成段。\n";
 
   // D2
-  files["D2-回归表.md"] = renderReport(evaluation);
+  const regression = renderReport(evaluation);
+  files["D2-回归表.md"] = versionBlankKeys.length
+    ? `> 版本字段为空：${versionBlankKeys.join("、")}。表里留空，没有用数据集编号、当前时间或其它假版本填上。这不是带生产版本的回归表。\n\n${regression}`
+    : regression;
 
   // D3
   const rulingBlock = (title, d, kind) => {
-    if (!d) return [`### ${title}`, "", "> 缺口：决策记录里没有这一类样例。", ""];
+    if (!d) {
+      const gap = rulings.baselineOnly
+        ? "> 缺口：没有采购裁定。历史基线不在这里充当样例。"
+        : "> 缺口：决策记录里没有这一类样例。";
+      return [`### ${title}`, "", gap, ""];
+    }
     const rel = candidates.filter(c => {
       if (kind === "brand") return c.type === "brand_alias" && c.from === d.inputBrand;
       return c.type === "same_item_code" && (c.from === (d.correctedFrom || d.candidates[0]) || c.to === d.selected);
@@ -260,11 +380,17 @@ export function buildDeliveryPack(p = {}) {
       "",
     ];
   };
+  const d3Notes = rulings.baselineOnly
+    ? [`> 决策记录里只有历史基线（${rulings.baselineCount} 条），没有采购裁定。基线选码不是采购确认，不写成裁定样例。`, ""]
+    : rulings.baselineCount > 0
+      ? [`> 另有 ${rulings.baselineCount} 条历史基线未列入下面的样例：基线不是采购裁定。`, ""]
+      : [];
   files["D3-裁定记录.md"] = [
     "# D3 · 两条裁定",
     "",
     "裁定链：输入 → AI Top5 → 采购选码/改码 → 知识候选 → 知识卡 → 审核状态。",
     "",
+    ...d3Notes,
     ...rulingBlock("一 · 品牌冲突", rulings.brand, "brand"),
     ...rulingBlock("二 · 同物异码", rulings.recode, "recode"),
     `知识卡现状：${knowledge.knowledgeTotal} 张，生效 ${knowledge.statuses.approved}、草稿 ${knowledge.statuses.draft}、待人审 ${knowledge.statuses.pending}、否掉 ${knowledge.statuses.rejected}、已作废 ${knowledge.statuses.expired}。`,

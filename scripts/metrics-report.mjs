@@ -93,8 +93,8 @@ const pct = (a, b) => (b ? `${a}/${b}` : `${a}/0`);
  * @param {string[]} [p.exclude] 排除目录
  */
 export function buildMetrics(p = {}) {
-  const { root, truthRoot, runs, version, before, ingestLog, timings, config, p95Target, exclude, strata } = p;
-  const evaluation = evaluate({ truthRoot, runs, version });
+  const { root, truthRoot, runs, version, before, ingestLog, timings, config, p95Target, exclude, strata, allowIncompleteVersion } = p;
+  const evaluation = evaluate({ truthRoot, runs, version, allowIncompleteVersion: allowIncompleteVersion === true });
   const knowledge = scanKnowledge({ root, exclude });
   const { byCode, relSet, entries } = scanEntries(root, exclude);
 
@@ -156,7 +156,7 @@ export function buildMetrics(p = {}) {
   items.push(make(TARGETS.info("L1", "闭环", "知识卡生效率", knowledge.statuses.approved, knowledge.knowledgeTotal,
     "只记录不设线——产出量不是能力，质量才是")));
   if (Array.isArray(before) && before.length) {
-    const prev = evaluate({ truthRoot, runs: before, version });
+    const prev = evaluate({ truthRoot, runs: before, version, allowIncompleteVersion: allowIncompleteVersion === true });
     const delta = sm.top5.hit - prev.metrics.same_item.top5.hit;
     items.push({
       id: "L2", group: "闭环", name: "生效增益（同物 Top5 例数差）",
