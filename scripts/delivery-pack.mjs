@@ -165,8 +165,20 @@ export function buildDeliveryPack(p = {}) {
   const workflowId = String(workflowMap?.[caseId] ?? "").trim();
   const taskNo = String(taskMap?.[caseId] ?? "").trim();
 
+  // 版本四段要真有值：空着或写「待提供/unspecified」这类占位都不算生产版本。
+  const PLACEHOLDER = /^(待提供|未提供|未给出|unspecified|待定|待补|tbd|unknown|todo|-|—)$/i;
+  const versionKeys = ["workflow", "knowledge", "product", "run_at"];
+  const versionMissingKeys = versionKeys.filter(k => {
+    const v = String(version?.[k] ?? "").trim();
+    return !v || PLACEHOLDER.test(v);
+  });
+  const versionReal = versionMissingKeys.length === 0;
+  const d1Gaps = [];
+  if (!workflowId) d1Gaps.push("生产工作流 ID");
+  if (versionMissingKeys.length) d1Gaps.push("生产版本（" + versionMissingKeys.join("、") + "）");
+
   const status = {
-    D1: shownCase && workflowId ? "ok" : (shownCase ? "partial" : "missing"),
+    D1: shownCase && workflowId && versionReal ? "ok" : (shownCase ? "partial" : "missing"),
     D2: "ok",
     D3: rulings.brand && rulings.recode ? "ok" : (rulings.brand || rulings.recode ? "partial" : "missing"),
     D4: colCheck ? (colCheck.ok ? "ok" : "partial") : "missing",
@@ -183,7 +195,7 @@ export function buildDeliveryPack(p = {}) {
     "",
     "| 基准 | 状态 | 说明 |",
     "|---|---|---|",
-    `| D1 任务贯通 | ${status.D1 === "ok" ? "完成" : status.D1 === "partial" ? "部分（只有业务任务号，缺生产工作流 ID）" : "缺"} | 用生产工作流 ID 串输入→召回→决策；只给任务号时标部分 |`,
+    `| D1 任务贯通 | ${status.D1 === "ok" ? "完成" : status.D1 === "partial" ? `部分（缺：${d1Gaps.join("、")}）` : "缺"} | 用生产工作流 ID 与生产版本串输入→召回→决策；占位值不算 |`,
     `| D2 回归表 | 完成 | 见 D2-回归表.md，含双口径与逐例差异 |`,
     `| D3 裁定记录 | ${status.D3 === "ok" ? "完成（两条）" : status.D3 === "partial" ? "部分（只有一条）" : "缺（没给决策记录）"} | 品牌冲突 + 同物异码各一条 |`,
     `| D4 栏目说明 | ${status.D4 === "ok" ? "完成" : status.D4 === "partial" ? "配置有问题，见明细" : "缺（没给栏目配置）"} | 栏目/模板/人 + 状态 + 归属 + 异常 |`,
@@ -195,9 +207,9 @@ export function buildDeliveryPack(p = {}) {
   // D1
   const shownDecision = (Array.isArray(decisions) ? decisions : []).find(d => String(d?.case_id ?? "").trim() === shownCase?.case_id) ?? null;
   const decisionLine = shownDecision
-    ? `选码 ${cell(shownDecision.selected || "—")}${shownDecision.corrected_from ? `（改码自 ${cell(shownDecision.corrected_from)}）` : ""}；确认 ${shownDecision.confirmed === true ? "是" : "否"}`
+    ? `选码 ${cell(shownDecision.selected || "—")}${shownDecision.corrected_from ? `（改码自 ${cell(shownDecision.corrected_from)}）` : ""}${shownDecision.source === "baseline" ? "，来源：历史基线（不是采购确认）" : (shownDecision.source === "actual" ? "，来源：采购实际选码" : "")}；确认 ${shownDecision.confirmed === true && shownDecision.source !== "baseline" ? "是" : "否"}`
     : "（交接包未给这条的决策记录）";
-  const versionMissing = ["workflow", "knowledge", "product", "run_at"].filter(k => !String(version?.[k] ?? "").trim());
+  const versionMissing = ["workflow", "knowledge", "product", "run_at"].filter(k => !String(version?.[k] ?? "").trim() || PLACEHOLDER.test(String(version?.[k] ?? "").trim()));
   files["D1-任务贯通.md"] = shownCase ? [
     "# D1 · 一条任务贯通",
     "",
@@ -212,7 +224,7 @@ export function buildDeliveryPack(p = {}) {
     `| 决策 | ${decisionLine} |`,
     `| 版本 | workflow=${version?.workflow ?? "-"} / knowledge=${version?.knowledge ?? "-"} / product=${version?.product ?? "-"} / run_at=${version?.run_at ?? "-"}${versionMissing.length ? `（缺：${versionMissing.join("、")}）` : ""} |`,
     "",
-    status.D1 === "ok" ? "" : "> 缺口：生产工作流 ID 或生产版本待部署负责人提供；本段先用现有标识串起输入、召回、真值与决策四段。",
+    status.D1 === "ok" ? "" : `> 缺口：${d1Gaps.join("、")}待部署负责人提供；占位值（待提供/unspecified 之类）不算生产版本。本段先用现有标识串起输入、召回、真值与决策四段。`,
     "",
   ].join("\n") : "# D1 · 一条任务贯通\n\n没有可用的跑批行，无法成段。\n";
 

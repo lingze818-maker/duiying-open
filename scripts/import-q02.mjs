@@ -90,6 +90,7 @@ function normalizeCase(c, seen) {
           name: flat(c.decision.selected_facts?.name),
           category: flat(c.decision.selected_facts?.category),
         },
+        source: flat(c.decision.source) || (c.decision.confirmed === true ? "actual" : ""),
         confirmed: c.decision.confirmed === true,
       } : null,
     },
@@ -134,12 +135,9 @@ export function importQ02({ q02, outDir = "", dryRun = false, version = null, no
     }
   }
 
-  const versionObj = version ?? {
-    workflow: flat(q02?.dataset?.code) || "q02",
-    knowledge: flat(q02?.dataset?.knowledge) || "unspecified",
-    product: flat(q02?.dataset?.version) || "unspecified",
-    run_at: (now ? new Date(now) : new Date()).toISOString().slice(0, 16).replace("T", " "),
-  };
+  // 版本只能由调用方给：缺省不构造、不拿数据集编号/指纹/当前时间冒充生产版本。
+  // 跑评测时必须显式 --version，否则 evaluate 会因缺段报错——这正是要的。
+  const versionObj = version ?? null;
 
   const files = [];
   if (!dryRun) {
@@ -152,7 +150,7 @@ export function importQ02({ q02, outDir = "", dryRun = false, version = null, no
       files.push(file);
     }
     fs.writeFileSync(path.join(outDir, "runs.json"), JSON.stringify({
-      version: versionObj,
+      ...(versionObj ? { version: versionObj } : {}),
       runs: rows.map(r => ({ case_id: r.caseId, candidates: r.candidates, state: r.state })),
     }, null, 1), "utf8");
     fs.writeFileSync(path.join(outDir, "decisions.json"), JSON.stringify({
@@ -161,6 +159,7 @@ export function importQ02({ q02, outDir = "", dryRun = false, version = null, no
         selected: r.decision.selected,
         ...(r.decision.corrected_from ? { corrected_from: r.decision.corrected_from } : {}),
         selected_facts: r.decision.selected_facts,
+        ...(r.decision.source ? { source: r.decision.source } : {}),
         confirmed: r.decision.confirmed,
       })),
     }, null, 1), "utf8");
@@ -182,7 +181,10 @@ export function importQ02({ q02, outDir = "", dryRun = false, version = null, no
   }
 
   const strict = rows.filter(r => r.strict).length;
-  return { total: rows.length, strict, excluded: rows.length - strict, files, version: versionObj, warnings, groupStats };
+  // 决策来源：采购实际选码 / 历史基线 / 无。把基线当裁定是编造，统计必须分开。
+  const withActual = rows.filter(r => r.decision?.source === "actual").length;
+  const withBaseline = rows.filter(r => r.decision?.source === "baseline").length;
+  return { total: rows.length, strict, excluded: rows.length - strict, files, version: versionObj, warnings, groupStats, withActual, withBaseline };
 }
 
 /**
@@ -249,15 +251,22 @@ export async function loadQ02FromSqlite(file, expect = {}) {
       },
       candidates,
       state: candidates.length ? "success_with_candidates" : "success_no_reliable",
-      decision: {
-        selected: String(c.actual_top1_code ?? "").trim() || String(c.baseline_top1_code ?? "").trim(),
-        selected_facts: {
-          brand: String(c.procurement_material_brand ?? "").trim(),
-          name: String(c.procurement_material_name ?? "").trim(),
-          category: String(c.procurement_category_lv4 ?? "").trim(),
-        },
-        confirmed: true,
-      },
+      // 采购选码只认 actual_top1_code；baseline 是历史基线，不是采购裁定。
+      // 没有 actual 时 confirmed 必须 false——把基线当确认等于编造裁定。
+      ...(String(c.actual_top1_code ?? "").trim() || String(c.baseline_top1_code ?? "").trim()
+        ? {
+          decision: {
+            selected: String(c.actual_top1_code ?? "").trim() || String(c.baseline_top1_code ?? "").trim(),
+            source: String(c.actual_top1_code ?? "").trim() ? "actual" : "baseline",
+            selected_facts: {
+              brand: String(c.procurement_material_brand ?? "").trim(),
+              name: String(c.procurement_material_name ?? "").trim(),
+              category: String(c.procurement_category_lv4 ?? "").trim(),
+            },
+            confirmed: Boolean(String(c.actual_top1_code ?? "").trim()),
+          },
+        }
+        : {}),
     });
   }
   db.close();
@@ -330,7 +339,10 @@ async function main() {
   for (const w of r.warnings) process.stdout.write(`! ${w}\n`);
   process.stdout.write(`导入 ${r.total} 例：严格口径 ${r.strict}、剔除 ${r.excluded}${dryRun ? "（dry-run，未写盘）" : `，真值 ${r.files.length} 条写到 ${outDir}`}\n`);
   for (const g of r.groupStats ?? []) process.stdout.write(`  分组 ${g.name}：${g.total} 例（严格 ${g.strict}）\n`);
-  process.stdout.write(`版本：${JSON.stringify(r.version)}\n`);
+  process.stdout.write(`  决策记录：${r.withActual} 条来自采购实际选码、${r.withBaseline} 条来自历史基线（未确认）\n`);
+  process.stdout.write(r.version
+    ? `版本：${JSON.stringify(r.version)}\n`
+    : "版本：未提供——跑评测时用 --version 显式给生产版本（workflow/knowledge/product/run_at），不要拿数据集编号或当前时间顶替\n");
 }
 
 const invoked = process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("scripts/import-q02.mjs");

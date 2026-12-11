@@ -180,7 +180,7 @@ test("证据包: D1 只给业务任务号时标部分，并注明不是生产工
   });
   assert.equal(pack.status.D1, "partial", "任务号不等于生产工作流 ID");
   assert.match(pack.files["D1-任务贯通.md"], /TASK-777（业务任务号，不是生产工作流 ID）/);
-  assert.match(pack.files["00-README.md"], /部分（只有业务任务号，缺生产工作流 ID）/);
+  assert.match(pack.files["00-README.md"], /部分（缺：生产工作流 ID）/);
 
   // 给了生产工作流 ID 才算完成。
   const ok = buildDeliveryPack({
@@ -251,4 +251,32 @@ test("证据包: D4 带说明材料声明；有类目特殊栏目时给出数据
     decisions: DECISIONS, columns: [cols[0]], workspace: WORKSPACE,
   });
   assert.match(onlyStar.files["D4-栏目说明.md"], /没有绑定具体类目的栏目/);
+});
+
+test("证据包: 生产版本是占位值时 D1 不标完成", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS,
+    version: { workflow: "待提供", knowledge: "待提供", product: "待提供", run_at: "待提供" },
+    decisions: DECISIONS, columns: COLUMNS, workspace: WORKSPACE, workflowMap: { A: "WF-9" },
+  });
+  assert.equal(pack.status.D1, "partial", "占位版本不算生产版本");
+  assert.match(pack.files["00-README.md"], /缺：生产版本（workflow、knowledge、product、run_at）/);
+  assert.match(pack.files["D1-任务贯通.md"], /占位/);
+});
+
+test("证据包: 决策来自历史基线时，D1 写明不是采购确认", () => {
+  const root = tmp();
+  const truthRoot = path.join(root, "_truth");
+  corpus(root, truthRoot);
+  const baselineDecisions = DECISIONS.map(d => ({ ...d, confirmed: false, source: "baseline" }));
+  const pack = buildDeliveryPack({
+    root, truthRoot, runs: RUNS, version: VERSION,
+    decisions: baselineDecisions, columns: COLUMNS, workspace: WORKSPACE, workflowMap: { A: "WF-1" },
+  });
+  const d1 = pack.files["D1-任务贯通.md"];
+  assert.match(d1, /来源：历史基线（不是采购确认）/);
+  assert.match(d1, /确认 否/);
 });
