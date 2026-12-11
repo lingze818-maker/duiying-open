@@ -7,6 +7,8 @@
 
 这里只留尚未合入 main 的变更。
 
+- **能力现状页（扩展件，待合）**：`extensions/dashboard/`。只读本地页面，每次请求重读最新一轮证据包，刷新即最新；只接受 GET/HEAD。数字全部解析自证据包，不另算；历史基线、来源未标明、占位版本、D4 只是说明材料、两套口径分开——页面上分别写清。
+
 - **企业检索页接通改错与删除**：`server/enterprise.mjs` 新增 `POST /api/memory`，页面每条命中下面有「这条写错了，改成…」「把这条删掉」「先别删，留着」三个入口，效果与 MCP 侧一致（改错默认只让旧条目沉默保留；明确说删才物理删除；只删不必再写正确内容；「先别删，留着」只撤出检索面）。内部直接调 `engine/ingest.mjs`，没有另写覆写或删文件的实现。写之前过该库的 `writers`（`canWrite`）：没有写权限、读不到该库、缺意图、缺目标、路径越界一律拒绝且不改库。审计记谁、何时、哪类动作、哪个库、旧文件是否被删，不记被改的原文也不记新写的内容。`/api/search` 的每条结果补 `lib`（库名，页面用它把「这条」交回写接口）。说明（使用说明、边界说明、操作手册、安装手册、接入契约）与测试一起对齐。
 
 - **改错与删除按平时的话说**：人不必知道 `purge`、`correction`、`replaces` 这类参数名。接了 MCP 的前端里，说「这条写错了，改成……」就写入正确内容、写错的那条不再被提起（文件保留）；说「旧的删掉」才删除文件；说「把这条删掉」「不要这条了」可以直接删除，不必再交一篇正确内容（新增 `removal: true`，与 `replaces` 同给）；说「先别删，留着」只让它不再被提起。目标由模型从 `memory_surface` 的结果里取，没定位到唯一一条时停手。查多个库时，`memory_surface` 的每条结果改写库内的相对路径，下一行「库:」写它所在的库（此前是「库目录/相对路径」拼在一起，照着填会被当成绝对路径拒绝）；单库不变。`memory_ingest` 的工具说明、结果文本和报错按人的说法重写；`summary` 与 `channel` 不再列为 schema 必填（写新条目时仍由引擎校验）。CLI 加 `--removal`。人读说明（使用说明、边界说明、操作手册）与接入契约一起对齐。双保险与路径校验不变：意图与目标缺一个会拒绝且不改库，只认布尔 `true`；越界、绝对路径、跨根一律拒绝；人没明确说删时不物理删除；引擎不判断对错，也不代写摘要。
@@ -14,6 +16,28 @@
 ## [0.5.0-enterprise-preview]
 
 `package.json` 为 `0.5.0-enterprise-preview`。这个预览号尚未另打新标签，本节不写发布日期。下面是 0.4.0 标签之后已经合入 main 的变更。CLI 文本引擎行、JSON 字段 `engine`（`duiying-open/0.5.0-enterprise-preview`）与 MCP `serverInfo.version` 仍从 `package.json` 读取。
+
+### 2026-12-11 合入（评测闭环与知识闭环）
+
+- **同物关系八类与错误关系沉默**：`relation_type` 受控八类（`exact`／`recode`／`temp_to_formal`／`pack_diff`／`variant_config`／`business_alt`／`wrong`／`obsolete`），`wrong`／`obsolete` 并入检索主路径既有的沉默集合——自己不上检索面，也不参与联想扩散、不把邻居带出。关系只写在 `knowledge` 条目上；关系目标的报错按「关系目标」说，不指向改错删除那套 `replaces`。`pack_diff` 要调用方确认包装可换算才计入同物命中，`business_alt` 单列统计。
+- **审核状态机与批准快照**：`review_status` 五态（`draft`／`pending`／`approved`／`rejected`／`expired`），缺失视为 `approved` 以兼容现有条目；非 `approved` 的不进索引、不参与生产检索（索引全量与增量两处过滤，`applyMemoryState` 再滤一道）。迁移受控：任一状态可转 `pending`，`pending` 可转 `approved`／`rejected`，`expired` 是终态只能靠写新条目取代。审核只改 `review_status`／`reviewed_at`／`reviewed_by` 三个键，不记正文。`review: approve` 带 `snapshot: true` 时留一版批准快照（`knowledge-snapshots/`，版本递增、历史不删），快照头部写 `suppress` 与 `no_index`、不写 `entry_kind`——不上检索面、不进周报统计。`restoreSnapshot()` 可回到某一版，回滚前先给当前版本留一版，可逆。
+- **知识候选四类**：`engine/knowledge.mjs` 从冻结的决策记录里提取品牌别名、品名同义词、同物异码、类目匹配规则；证据不足（同一对证据只出现一次且无人工确认）不产。`scripts/knowledge-candidates.mjs` 落成 `draft` 草稿，**按候选类型挂对应的键**：别名卡挂 `alias` + 同物关系、同物异码挂 `recode`、类目规则挂 `category`（`category_tendency` 倾向卡）；目标不在库里就不写关系、正文写明原因。可 `--types`／`--min-cases`／`--limit` 先挑一批写。
+- **召回诊断**：`search()` 结果追加 `source_rank`（各通道内部原始名次）与 `in_pool`，只读、不影响打分与顺序。`runDoctor(roots, exclude, { failures })` 多一类 `attribution_gap` 归因（`miss_all_channels`／`ranked_below_cut`／`in_pool_not_ranked`／`insufficient_evidence`），`scripts/recall-diagnose.mjs` 出归因表。
+- **周报**：`scripts/weekly-report.mjs` 一次组装五段（评测双口径、失败分层、知识审核进度与关系盘点、体检计数与归因、逐例差异），只做组装不另算；同一批输入两次渲染逐字节一致。
+- **企业页审核入口**：`/api/memory` 的意图加 `approve`／`reject`／`pending`，内部仍只调 `ingest()` 的 review；审计记 `knowledge-review` 与前后状态。页面只对 `entry_kind: knowledge` 的条目显示审核入口。
+- **别名卡**：知识条目新增 `alias`（逗号分隔的叫法）。一张 `approved`、带同物类关系、带别名的 `knowledge` 条目是别名卡；检索词命中别名时只给关系目标定向加分到本轮第一，别名**不进查询词**，其他条目相对次序不变；一次最多取覆盖度前三张卡；结果带 `via_alias`。没有卡或没命中时分数与顺序逐位不变。
+- **栏目与规则卡**：`engine/columns.mjs` 读 `knowledge-columns.json` 校验栏目（缺补充人／审核人、重名、模板不认识、引用未登记的人或组，一次列全）；人沿用 authz 的 `users`／`groups`。规则卡五类：`brand_pinned`／`model_lock`／`low_confidence_refuse`／`require_exact_code`／`category_tendency`，可带 `rule_args`（`k=v;k=v`）与 `applies_to` 适用范围；`ruleApplies()` 逐项比对，场景缺维度即不适用。**倾向不是约束**：`category_tendency` 只由 `tendencyFor()` 查，不进违规判定。`scripts/knowledge-columns.mjs` 提供 `--check`／`--backfill`／`--mpm`（MPM 匹配失败写成可查可审的 draft 异常记录）。
+- **对影构件指标**：`scripts/metrics-report.mjs` 出 14 条指标（召回 S1–S4、采信 K1–K2、时效 T1–T2、勘误 W1–W2、闭环 L1–L2、工程 E1–E2），召回组直接取 `evaluate()`、闭环取 `scanKnowledge()`、权限取 `resolveUserLibs()`。缺数据标 `no-data` 并写明缺什么，不拿 0 冒充达标；有未达标项退出码 1。`--strata` 可按调用方给的分组拆开算召回（仓内不认业务字段名）；未分组单列、幽灵用例号给提示。
+- **决策记录的形状与校验**：`engine/decision-rules.mjs` 定 R1–R13（R11 留空——「理由是否成立」属判断类，脚本不假装能查）；`scripts/decision-lint.mjs` 文件级检查，`evals/decision-writing/` 10 个用例（2 正 8 反）。`runDoctor` 对 `event: decision` 的条目跑同一份规则，库里没有决策条目时返回值逐字段不变。
+- **接交接包导入**：`scripts/import-q02.mjs` 支持直读交接包 SQLite（Node 内置 `node:sqlite`，22.5+，不引 npm 依赖）或导出 JSON；生成真值根／跑批／决策／版本四件，直接喂现有评测器。规模核对 `--expect-cases`／`--expect-strict` 对不上报错、不悄悄改分母；`--groups` 分组成对统计。**采购选码只认 `actual_top1_code`**，没有它时 `confirmed` 必为 false、来源标 `baseline`，两者都没有的不写决策记录；不给 `--version` 不构造版本。
+- **交付证据包**：`scripts/delivery-pack.mjs` 一条命令出六个文件（00-README 四条基准状态、D1 任务贯通、D2 回归表、D3 裁定记录、D4 栏目说明、metrics）。缺口写在封面上，不把骨架写成完成。D1 只有拿到生产工作流 ID **且** 版本四段都非占位才标完成；决策行标注来源（采购实际选码／历史基线不是采购确认）。D3 按 `event: knowledge_candidate` 区分既有知识卡与候选草稿，追溯汇总分开统计。D4 补类目特殊栏目的数据来源与审核责任，开头标明「说明材料，不代表管理人已说明」。
+- **时间戳按本地时区**：文件名日期、`ingested_at`、审核痕、快照时间统一按 `Asia/Shanghai`；带时区的 ISO 换算、不带时区视为本地、没给取当前。时区只写在一处常量。
+- **决策与栏目演练**：`scripts/decision-drill.mjs` 五步（候选→草稿→审核→状态→可检索），`scripts/column-drill.mjs` 六步（配置校验→归属→批准快照→回滚→回填→异常可查）；两者都会写库，脚本头与报告都写明「必须对隔离根跑」。
+- **企业运维文档**：`docs/企业运维.md`（服务配置、权限与审计、数据布局、回归四道、指标、排障）；本机操作不重复，链到 `docs/操作手册.md`。
+
+### 扩展件（可选，不装不影响核心）
+
+- **压缩构件**：`extensions/compress/`。按信息类型分级压缩——约束层（决定／影响面／可逆性）一字不动并自检 `constraintIntact`，索引层完整保留，证据层留首句，叙述层压成一句；没有六段结构的条目只做截断，不抽关键词。MCP 软注册：装了多一个 `memory_compress`，不装/删掉仍是原来的四工具。`persist: true` 时用 `ingest` 写一条新条目（`event: compressed` + `derived_from` 指回原文），原文逐字节不动。零依赖、不调模型、不参与排序。
 
 - **勘误覆写**：`memory_ingest` 只有同时给出 `correction: true` 和 `replaces`（同一语料根内的相对 `.md`）才覆写。两个都不给，仍是只追加。只给其中一个会拒绝，并且不改库。可选 `purge: true` 才删除旧文件；默认把旧条目放进沉默（`suppress: true`，并写上 `no_index`、`superseded_by`、`corrected_at`），文件留着。新条目带 `corrects`。引擎不判断对错，也不代写摘要。该根已有词法或向量索引时，同一次写入里更新。CLI 为 `node engine/ingest.mjs --correction --replaces <相对路径>`，要删除再加 `--purge`。
 - **会话层**：`session/` 是单独的 Python 服务，已经在默认分支上。它做长对话的机械兜底和模型驱动压缩（状态感知 C1–C7），检索调用本仓库的 `engine/surface.mjs`，不另带一份引擎。人格档案、真实对话、即时通讯、改文件和跑命令都不在默认打开的路径上。样本是虚构的。测试在 `session/` 里用 pytest，不进 `npm test`。用法见 `session/docs/enterprise-quickstart.md`。
