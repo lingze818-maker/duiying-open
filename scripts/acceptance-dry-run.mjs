@@ -178,6 +178,19 @@ function requireVersion(version) {
   return Object.fromEntries(keys.map(k => [k, String(version[k])]));
 }
 
+/**
+ * 证据包用：空字段保持为空，不填假版本。
+ * 评测命令不走这里——缺版本仍然直接报错、不出表。
+ */
+function blankableVersion(version) {
+  const keys = ["workflow", "knowledge", "product", "run_at"];
+  const src = version && typeof version === "object" && !Array.isArray(version) ? version : {};
+  return Object.fromEntries(keys.map(k => {
+    const s = String(src[k] ?? "");
+    return [k, s.trim() ? s : ""];
+  }));
+}
+
 /** 一列码在候选里最早出现的位置（从 1 数）；都不在候选里返回 null。 */
 function bestRank(candidates, codes) {
   let best = null;
@@ -189,11 +202,15 @@ function bestRank(candidates, codes) {
   return best;
 }
 
-/** 给定真值集合与跑批结果，算双口径指标与逐例差异。 */
-export function evaluate({ truthRoot, runs, version } = {}) {
+/**
+ * 给定真值集合与跑批结果，算双口径指标与逐例差异。
+ * allowIncompleteVersion 只给证据包：版本字段为空时仍算出表，空字段保持为空。
+ * 缺省拒绝空版本，避免不给 --version 却出一张看起来带生产版本的回归表。
+ */
+export function evaluate({ truthRoot, runs, version, allowIncompleteVersion = false } = {}) {
   const truths = readTruthRoot(truthRoot);
   const runMap = normalizeRuns(runs);
-  const ver = requireVersion(version);
+  const ver = allowIncompleteVersion ? blankableVersion(version) : requireVersion(version);
 
   const missing = [...truths.keys()].filter(id => !runMap.has(id));
   if (missing.length) throw new Error(`这些用例没有跑批结果：${missing.slice(0, 5).join("、")}${missing.length > 5 ? "…" : ""}`);

@@ -284,8 +284,8 @@ runAcceptance({
 | `00-README.md` | 版本四段、口径、四条基准的状态表 | — |
 | `D1-任务贯通.md` | 一条用例的输入→召回 Top5→真值→版本 | 跑批行 |
 | `D2-回归表.md` | 双口径指标 + 逐例差异 | `renderReport(evaluate())` |
-| `D3-裁定记录.md` | 品牌冲突、同物异码各一条，串到知识候选**与根里对应的卡**（给出路径与审核状态；没有就写「需新写」） | `extractKnowledgeCandidates` + `scanKnowledge` + 别名／类目／物料码索引 |
-| `D4-栏目说明.md` | 栏目/模板/责任人 + 配置校验 + 卡片归属 + MPM 异常 | `validateColumns`／`columnForCategory`／`scanIssues` |
+| `D3-裁定记录.md` | 品牌冲突、同物异码各一条，串到知识候选与根里对应的卡（给路径、审核状态，并区分**既有知识卡**与**候选草稿**；没有就写「需新写」） | `extractKnowledgeCandidates` + `scanKnowledge` + 别名／类目／物料码索引 |
+| `D4-栏目说明.md` | 栏目/模板/责任人 + 配置校验 + 卡片归属 + MPM 异常 + **类目特殊栏目的数据来源与审核责任**；文件开头标明「说明材料，不代表管理人已说明」 | `validateColumns`／`columnForCategory`／`scanIssues` |
 | `metrics.md` | 对影构件 14 条指标 | `buildMetrics`／`renderMetrics` |
 
 规则：
