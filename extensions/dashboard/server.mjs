@@ -3,7 +3,8 @@
  * extensions/dashboard/server.mjs — 只读能力现状页（扩展件，可选）
  *
  * 给测试期间的人看：每轮测试把证据包写进一个轮次目录，这里起一个**只读**本地页面，
- * 打开（或刷新）就是**最新一轮**。不写库、不回写跑批、不提供任何修改入口。
+ * 打开就是**最新一轮**。页面开着时大约每一秒再读一次，新一轮写进目录后自己换上，
+ * 不必人手刷新。不写库、不回写跑批、不提供任何修改入口。
  *
  * 不装时：没人启动它，现有 MCP 工具与检索行为不变。
  *
@@ -13,6 +14,7 @@
  * 轮次目录约定见 engine/rounds.mjs 头部。
  */
 import http from "node:http";
+import { createHash } from "node:crypto";
 import { buildView } from "./engine/rounds.mjs";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -46,12 +48,49 @@ function frac(o) {
   return `${o.hit}/${o.total}${o.pct != null ? `（${pct(o.pct)}）` : ""}`;
 }
 
+/** 这一页的内容指纹。开着的页面用它判断要不要换成最新一轮。 */
+export function pageToken(view) {
+  return createHash("sha256").update(JSON.stringify(view ?? null)).digest("hex").slice(0, 20);
+}
+
+/**
+ * 已打开的页面自己跟最新一轮：只 GET `/`，轮次变了就重新载入。
+ * 没有写请求。注释里的标记不会被当成指纹——正则要求后面是十六进制。
+ */
+function liveSnippet(token) {
+  return `<!--round-token:${token}-->
+<script>
+(() => {
+  const token = ${JSON.stringify(token)};
+  async function look() {
+    try {
+      const res = await fetch("/", { cache: "no-store" });
+      if (!res.ok) return;
+      const html = await res.text();
+      const found = new RegExp("<!--round-token:([0-9a-f]+)-->").exec(html);
+      if (found && found[1] !== token) location.reload();
+    } catch { /* 暂时读不到就留着这一页 */ }
+  }
+  setInterval(look, 1000);
+})();
+</script>`;
+}
+
+/** 单独一行。没有记录就写未测或未提供，不把商品编码的 Top1/Top5 填进来。 */
+function memoryRecallLine(recall) {
+  if (!recall || recall.status === "未测" || recall.status === "未提供" || !recall.text) {
+    return `记忆可解释召回：${recall?.status === "未提供" ? "未提供" : "未测"}`;
+  }
+  return `记忆可解释召回：${recall.text}`;
+}
+
 /** 渲染整页。数据全部来自轮次产物，这里只排版。 */
 export function renderPage(view) {
+  const live = liveSnippet(pageToken(view));
   if (view?.error) {
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>对影 · 能力现状</title></head>
-<body style="font-family:system-ui,sans-serif;padding:2rem"><h1>对影 · 能力现状</h1>
-<p>${esc(view.error)}</p><p>把证据包写进轮次目录后再打开本页。</p></body></html>`;
+<body style="font-family:system-ui,sans-serif;padding:2rem">${live}<h1>对影 · 能力现状</h1>
+<p>${esc(view.error)}</p><p>把证据包写进轮次目录后再打开本页。这一页开着也会自己换成新写进来的一轮。</p></body></html>`;
   }
   const { current, previous, diff, total } = view;
   const srcText = SOURCE_TEXT[current.source] ?? (current.source ? `来源：${esc(current.source)}` : SOURCE_TEXT[""]);
@@ -75,6 +114,7 @@ export function renderPage(view) {
   const changeRows = diff?.statusChanges?.length
     ? diff.statusChanges.map(c => `<li>${esc(c.code)}：${esc(c.from)} → ${esc(c.to)}</li>`).join("")
     : `<li class="muted">四条状态与上一轮相同，或没有上一轮</li>`;
+  const recallLine = memoryRecallLine(current.memoryRecall);
 
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -92,9 +132,11 @@ th{font-weight:500;color:var(--muted);font-size:12px}
 .done{color:var(--done);font-weight:500}.part{color:var(--part);font-weight:500}.miss{color:var(--miss);font-weight:500}
 .muted{color:var(--muted)}
 .note{max-width:960px;margin-top:8px;font-size:12px;color:var(--muted)}
+.memory-recall{margin:10px 0 0;padding:8px 12px;border-left:3px solid var(--muted);max-width:960px}
 footer{margin-top:32px;font-size:12px;color:var(--muted)}
 </style></head>
 <body>
+${live}
 <h1>对影 · 能力现状</h1>
 <div class="meta">轮次 <b>${esc(current.id)}</b> · 生成于 ${esc(current.generatedAt || "未标注")} · 轮次目录共 ${total} 轮${previous ? `（上一轮 ${esc(previous.id)}）` : "（没有上一轮，所以不做对比）"}</div>
 <div class="src">来源：${esc(srcText)}${current.sourceNote ? ` · ${esc(current.sourceNote)}` : ""}</div>
@@ -103,9 +145,10 @@ footer{margin-top:32px;font-size:12px;color:var(--muted)}
 <table><thead><tr><th>条件</th><th>状态</th><th>说明 / 缺口</th></tr></thead><tbody>${statusRows}</tbody></table>
 <div class="note">「部分」与「缺」原样显示，不画成完成。D4 即使标完成，也只表示说明材料能出——<b>不代表 Wiki 管理人已经说明过</b>。</div>
 
-<h2>回归表（分子 / 分母 / 与上一轮的差）</h2>
+<h2>回归表（商品侧：编码 / 同物的分子、分母，以及与上一轮的差）</h2>
 <table><thead><tr><th>口径</th><th>Top1</th><th>Top5</th><th>Top1 较上轮</th><th>Top5 较上轮</th></tr></thead><tbody>${regRows}</tbody></table>
-<div class="note">${r?.coverage ? `覆盖率 ${r.coverage.hit}/${r.coverage.total}${r.coverage.pct != null ? `（${r.coverage.pct}%）` : ""}。` : ""}${current.source === "baseline" ? "这批数字来自<b>历史基线候选</b>，不是本轮生产推荐，也不是当前线上召回率。" : ""}</div>
+<p class="memory-recall">${esc(recallLine)}</p>
+<div class="note">${r?.coverage ? `覆盖率 ${r.coverage.hit}/${r.coverage.total}${r.coverage.pct != null ? `（${r.coverage.pct}%）` : ""}。` : ""}${current.source === "baseline" ? "这批数字来自<b>历史基线候选</b>，不是本轮生产推荐，也不是当前线上召回率。" : ""}记忆可解释召回是上面单独的一行，不放进这张表，也不拿这张表的数字来填。</div>
 
 <h2>14 条对影构件指标（算法见 metrics-report，缺数据保持缺数据）</h2>
 <table><thead><tr><th>编号</th><th>组</th><th>指标</th><th>值</th><th>达标线</th><th>状态</th><th>说明</th></tr></thead><tbody>${metricRows}</tbody></table>
@@ -145,7 +188,7 @@ export function createServer({ roundsDir, host = "127.0.0.1", port = 8777 } = {}
       res.end("只有 /");
       return;
     }
-    // 每次请求重新读最新轮次：刷新即最新，不缓存旧数。
+    // 每次请求重新读最新轮次。开着的页面自己再请求这一页，轮次变了就换上。
     let html;
     try { html = renderPage(buildView(roundsDir)); }
     catch (err) { html = renderPage({ error: `读轮次失败：${err && err.message ? err.message : String(err)}` }); }

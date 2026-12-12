@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import {
-  listRounds, parseStatuses, parseFraction, parseRegression, parseMetrics, readRound, diffRounds, buildView,
+  listRounds, parseStatuses, parseFraction, parseRegression, parseMetrics, readRound, readMemoryRecall, diffRounds, buildView,
 } from "../extensions/dashboard/engine/rounds.mjs";
-import { renderPage, createServer } from "../extensions/dashboard/server.mjs";
+import { renderPage, createServer, pageToken } from "../extensions/dashboard/server.mjs";
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "duiying-dash-"));
@@ -147,6 +148,93 @@ test("可视化: HTTP 只读——GET 200，POST 405", async () => {
   assert.match(await get.text(), /对影 · 能力现状/);
   const post = await fetch(base, { method: "POST" });
   assert.equal(post.status, 405);
+  await new Promise(r => server.close(r));
+});
+
+function memoryLine(html) {
+  return html.match(/<p class="memory-recall">([^<]*)<\/p>/)?.[1] ?? "";
+}
+
+test("可视化: 记忆可解释召回没数据时单独一行标未测，不拿商品编码的数", () => {
+  const root = tmp();
+  const d2 = `${D2}\n| 记忆可解释召回 | 10/240（4.2%） | 13/240（5.4%） |`;
+  roundDir(root, "2026-12-11T1430", { d2 });
+  const round = readRound(path.join(root, "2026-12-11T1430"));
+  assert.equal(round.regression.code.top1.hit, 10);
+  assert.deepEqual(round.memoryRecall, { status: "未测", text: "" });
+  const html = renderPage(buildView(root));
+  const line = memoryLine(html);
+  assert.equal(line, "记忆可解释召回：未测");
+  assert.doesNotMatch(line, /[0-9]/);
+  assert.equal(html.includes("<td>记忆可解释召回"), false);
+  assert.match(html, /<td>编码<\/td><td>10\/240（4\.2%）<\/td>/);
+  const heading = html.indexOf("商品侧");
+  const tableEnd = html.indexOf("</table>", heading);
+  assert.ok(heading > 0 && tableEnd > heading);
+  assert.ok(html.indexOf('<p class="memory-recall">') > tableEnd);
+});
+
+test("可视化: 记忆可解释召回只认单独的记录，原文照显示", () => {
+  const root = tmp();
+  const dir = roundDir(root, "2026-12-11T1430");
+  assert.deepEqual(readMemoryRecall(dir), { status: "未测", text: "" });
+  const before = pageToken(buildView(root));
+  put(dir, "memory-recall.md", "未提供\n");
+  assert.notEqual(pageToken(buildView(root)), before);
+  let html = renderPage(buildView(root));
+  assert.equal(memoryLine(html), "记忆可解释召回：未提供");
+  assert.doesNotMatch(memoryLine(html), /[0-9]/);
+  put(dir, "memory-recall.md", "夹具单独记录\n不是编码表里的数");
+  html = renderPage(buildView(root));
+  assert.equal(memoryLine(html), "记忆可解释召回：夹具单独记录 不是编码表里的数");
+  assert.match(html, /<td>编码<\/td><td>10\/240（4\.2%）<\/td>/);
+  assert.equal(html.includes("<td>夹具单独记录"), false);
+});
+
+function scriptOf(html) {
+  const found = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(found, "页面应带上自己跟随最新一轮的脚本");
+  return found[1];
+}
+
+async function followOnce(html, nextHtml) {
+  let reloaded = false;
+  let pending;
+  const sandbox = vm.createContext({
+    location: { reload() { reloaded = true; } },
+    fetch: async (url, opts) => {
+      assert.equal(url, "/");
+      assert.equal(opts && opts.cache, "no-store");
+      return { ok: true, text: async () => nextHtml };
+    },
+    setInterval(fn) { pending = fn(); return 0; },
+    RegExp,
+  });
+  vm.runInContext(scriptOf(html), sandbox);
+  await pending;
+  return reloaded;
+}
+
+test("可视化: 已打开的页面在新一轮写入后自己换，不必人手刷新", async () => {
+  const root = tmp();
+  roundDir(root, "2026-12-11T1430");
+  const server = createServer({ roundsDir: root, port: 0 });
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const first = await (await fetch(base)).text();
+  assert.match(first, /2026-12-11T1430/);
+  assert.match(first, /<!--round-token:[0-9a-f]{20}-->/);
+  assert.match(first, /setInterval\(look, 1000\)/);
+  assert.doesNotMatch(scriptOf(first), /POST|PUT|DELETE/);
+  assert.equal(await followOnce(first, first), false);
+  roundDir(root, "2026-12-11T1600");
+  const second = await (await fetch(base)).text();
+  assert.match(second, /2026-12-11T1600/);
+  assert.notEqual(pageToken(buildView(root)), first.match(/<!--round-token:([0-9a-f]+)-->/)[1]);
+  assert.equal(await followOnce(first, second), true);
+  const empty = renderPage({ error: "没有轮次目录：/tmp/none" });
+  assert.match(empty, /<!--round-token:[0-9a-f]{20}-->/);
+  assert.equal(await followOnce(empty, second), true);
   await new Promise(r => server.close(r));
 });
 

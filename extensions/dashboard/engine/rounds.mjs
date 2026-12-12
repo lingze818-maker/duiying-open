@@ -104,6 +104,19 @@ export function parseMetrics(md) {
   return out;
 }
 
+/**
+ * 记忆可解释召回与商品编码的 Top1/Top5 不是同一套数。
+ * 只认轮次目录里单独的 `memory-recall.md`。没有这个文件、文件是空的、
+ * 或原文就是「未测 / 未提供」时，返回这个状态——不从 D2 回归表抄数字，也不编一个。
+ */
+export function readMemoryRecall(roundDir) {
+  const text = readText(path.join(roundDir, "memory-recall.md")).replace(/\r\n/g, "\n").trim();
+  if (!text || text === "未测" || text === "未提供") {
+    return { status: text === "未提供" ? "未提供" : "未测", text: "" };
+  }
+  return { status: "recorded", text: text.replace(/\s+/g, " ") };
+}
+
 /** 读一个轮次目录。缺哪件就标 false，不编内容。 */
 export function readRound(roundDir) {
   const manifest = readJson(path.join(roundDir, "round.json"));
@@ -121,6 +134,7 @@ export function readRound(roundDir) {
     statuses: parseStatuses(readme),
     regression: parseRegression(d2),
     metrics: parseMetrics(metricsMd),
+    memoryRecall: readMemoryRecall(roundDir),
     present: { readme: !!readme, regression: !!d2, metrics: !!metricsMd, manifest: !!manifest },
   };
 }
