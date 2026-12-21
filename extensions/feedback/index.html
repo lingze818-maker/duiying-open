@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>对影 · 物料反馈实验室</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f3f6f6;
+      color: #15343b;
+      font:
+        15px/1.6 system-ui,
+        "Microsoft YaHei";
+    }
+    main {
+      max-width: 960px;
+      margin: auto;
+      padding: 4vw 18px;
+    }
+    header,
+    form,
+    nav,
+    article {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    header,
+    nav {
+      justify-content: space-between;
+    }
+    header {
+      color: #087969;
+      letter-spacing: 2px;
+    }
+    h1 {
+      margin: 30px 0 4px;
+      font-size: 30px;
+    }
+    p,
+    small,
+    footer {
+      color: #536f78;
+    }
+    p {
+      margin: 0 0 20px;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      padding: 8px 13px;
+      background: white;
+      border: 1px solid #cfdddf;
+      border-radius: 9px;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: #087969;
+    }
+    input[type="search"] {
+      flex: 1;
+      min-width: 140px;
+      padding: 13px;
+    }
+    form button,
+    button[aria-pressed="true"] {
+      background: #087969;
+      color: white;
+    }
+    form button {
+      padding: 13px 25px;
+    }
+    button.neg[aria-pressed="true"] {
+      background: #af4638;
+    }
+    aside {
+      margin: 11px 0 30px;
+    }
+    aside button {
+      font-size: 13px;
+      margin: 3px;
+      background: transparent;
+    }
+    article {
+      padding: 18px;
+      background: white;
+      border-radius: 12px;
+      margin: 9px 0;
+      border: 1px solid #e1e9ea;
+    }
+    article strong {
+      flex: 1;
+      min-width: 210px;
+    }
+    small {
+      display: block;
+      font-weight: 400;
+    }
+    i {
+      font: 600 17px monospace;
+      color: #728a90;
+    }
+    em {
+      font: 600 15px monospace;
+      color: #087969;
+      min-width: 105px;
+    }
+    output {
+      display: block;
+      background: #def2eb;
+      color: #155f53;
+      padding: 12px 16px;
+      border-radius: 9px;
+      margin: 14px 0;
+    }
+    footer {
+      font-size: 13px;
+      margin-top: 20px;
+    }
+    label {
+      cursor: pointer;
+    }
+    input {
+      accent-color: #087969;
+    }
+  </style>
+  <main>
+    <style>
+      nav {
+        justify-content: flex-start;
+        margin: 24px 0;
+      }
+      button.active,
+      #apply {
+        background: #15343b;
+        color: white;
+      }
+      #fields {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(154px, 1fr));
+        gap: 12px;
+      }
+      #fields input {
+        display: block;
+        width: 100%;
+      }
+      details {
+        width: 100%;
+        color: #456;
+      }
+      summary {
+        cursor: pointer;
+      }
+      article {
+        overflow-wrap: anywhere;
+      }
+      h2 {
+        font-size: 19px;
+      }
+      aside {
+        margin-bottom: 12px;
+      }
+    </style>
+    <header>
+      <b>◈ 对影　/　物料推荐　 02</b
+      ><select id="who">
+        <option>采购 A</option>
+        <option>采购 B</option>
+        <option>采购 C</option>
+      </select>
+    </header>
+    <nav>
+      <button>物料检索</button><button>策略配置</button
+      ><button>业务复盘</button>
+    </nav>
+    <form>
+      <input
+        type="search"
+        id="query"
+        value="六角螺栓 M8×30"
+        aria-label="物料需求"
+      /><button>检索</button>
+    </form>
+    <aside></aside>
+    <small id="status"></small>
+    <section>
+      <output
+        >先试试给第三项点「最终采用」。同一业务单只保留一个最终选择，改选会取代旧选择。</output
+      >
+      <button id="next">＋ 新业务单</button>
+      <button id="undo">撤销本单上次操作</button>
+      <div id="list"></div>
+    </section>
+    <section hidden>
+      <h2>草案 · 用当前查询预览</h2>
+      <form id="policy">
+        <div id="fields"></div>
+        <button id="apply">发布为新版本</button>
+      </form>
+      <p>
+        相似度按去重字符重合比例计算。材质和型号须一致，反馈按不同业务单统计。达到次数和人数后才加减分。
+      </p>
+      <select id="versions"></select>
+      <button id="restore">载入旧版供预览</button
+      ><output>当前排名 → 草案排名　发布前不影响业务页</output>
+      <div id="preview"></div>
+    </section>
+    <section hidden>
+      <h2>决策流水</h2>
+      <button id="export">导出本地复盘 JSON</button
+      ><output id="metrics"></output>
+      <div id="history"></div>
+    </section>
+    <footer>
+      对影 本地检索 · 原排名折算为演示基础分 · 虚构物料 ·
+      同浏览器模拟三人，单标签操作。切换采购员或查询即切换业务单。<br />每单每料仅最新意见计分，最终采用替代普通反馈。参数为试验值。<span
+        id="err"
+      ></span>
+    </footer>
+  </main>
+  <script type="module">
+    const $ = (s) => document.querySelector(s);
+    import {
+      rank as rerank,
+      applyVote,
+      normalize,
+      norm,
+      latest,
+      specs,
+    } from "./rank.mjs";
+    import { docs } from "./samples.mjs";
+    const key = "dy-feedback-public-v1";
+    let state = { versions: [specs.map((x) => x[1])], events: [] };
+    function warn() {
+      $("#err").textContent = "存储不可用，请及时导出。";
+    }
+    try {
+      state = JSON.parse(localStorage.getItem(key)) || state;
+    } catch {
+      warn();
+    }
+    const { versions, events } = state;
+    let order = crypto.randomUUID(),
+      page = 0;
+    function save() {
+      try {
+        localStorage.setItem(key, JSON.stringify(state));
+      } catch {
+        warn();
+      }
+      draw();
+    }
+    const esc = (x) =>
+      String(x)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    const query = () => normalize($("#query").value);
+    let hits = [],
+      seq = 0;
+    async function fetchRows() {
+      const n = ++seq;
+      hits = [];
+      draw();
+      try {
+        const resp = await fetch("/search?q=" + encodeURIComponent(query()));
+        if (!resp.ok) throw Error();
+        const data = await resp.json();
+        if (n !== seq) return;
+        hits = data;
+        draw();
+      } catch {
+        if (n === seq) $("#status").textContent = "检索失败，请检查本地服务";
+      }
+    }
+
+    function rank(c) {
+      const q = query(),
+        terms = q.match(/m\d+(?:x\d+)?|\d+|[a-z]+|[^a-z0-9]+/g) || [];
+      const pool = hits
+        .map(({ i, raw }) => ({ name: docs[i], i, raw }))
+        .filter(
+          (r) =>
+            terms.length &&
+            terms.every((t) =>
+              /\d/.test(t)
+                ? norm(r.name)
+                    .match(/m\d+x\d+|\d+/g)
+                    ?.includes(t)
+                : norm(r.name).includes(t),
+            ),
+        );
+      return rerank(pool, q, events, c);
+    }
+    const labels = ["撤销", "可用", "无关", "最终采用"],
+      mine = () => events.filter((e) => e.order === order);
+    function record(i, t) {
+      const prev = mine().at(-1);
+      let v;
+      let action;
+
+      if (!t) {
+        if (!prev) return;
+        v = { ...prev.before };
+        action = "撤销或恢复上次操作";
+      } else {
+        v = applyVote(prev?.v, i, t);
+        action = (v[i] ? "" : "取消") + labels[t] + " · DY-100" + i;
+      }
+      events.push({
+        order,
+        q: query(),
+        input: $("#query").value,
+        user: $("#who").value,
+        time: new Date().toISOString(),
+        version: versions.length,
+        before: prev?.v || {},
+        v,
+        action,
+        shown: rank(versions.at(-1)).map((r) => [r.i, r.score]),
+      });
+      save();
+    }
+    $("#list").onclick = (e) => {
+      const b = e.target.closest("[data-vote]");
+      if (b) record(+b.dataset.item, +b.dataset.vote);
+    };
+    function explain(r) {
+      return (
+        "<details><summary>对影得分 " +
+        r.raw +
+        " · 原第 " +
+        (r.j + 1) +
+        " 名 · 基础 " +
+        (86 - r.j * 3) +
+        " 分 · 修正 " +
+        r.delta +
+        " 分 · " +
+        r.evidence.length +
+        " 单 / " +
+        r.people +
+        " 人</summary>" +
+        r.evidence
+          .map((e) =>
+            esc(
+              e.user +
+                " · " +
+                e.input +
+                " · " +
+                labels[e.v[r.i]] +
+                " · 单号 " +
+                e.order,
+            ),
+          )
+          .join("<br>") +
+        "</details>"
+      );
+    }
+    function draft() {
+      return Array.from(
+        $("#fields").querySelectorAll("input"),
+        (x) => +x.value,
+      );
+    }
+    function draw() {
+      const rows = rank(versions.at(-1)),
+        votes = mine().at(-1)?.v || {};
+      $("main")
+        .querySelectorAll("section")
+        .forEach((s, i) => (s.hidden = i !== page));
+      document
+        .querySelectorAll("nav button")
+        .forEach((b, i) => (b.className = i === page ? "active" : ""));
+      $("#status").textContent =
+        "策略 v" +
+        versions.length +
+        "　/　单号 " +
+        order.slice(0, 8) +
+        "　/　" +
+        rows.length +
+        " 项候选";
+      $("#list").innerHTML =
+        rows
+          .map(
+            (r, j) =>
+              "<article><i>0" +
+              (j + 1) +
+              "</i><strong>" +
+              r.name +
+              "<small>DY-100" +
+              r.i +
+              "</small></strong><em>" +
+              r.score +
+              " 分</em>" +
+              [1, 2, 3]
+                .map(
+                  (t) =>
+                    '<button data-item="' +
+                    r.i +
+                    '" data-vote="' +
+                    t +
+                    '" aria-pressed="' +
+                    (votes[r.i] === t) +
+                    '">' +
+                    labels[t] +
+                    "</button>",
+                )
+                .join("") +
+              explain(r) +
+              "</article>",
+          )
+          .join("") || "未匹配，请试试示例查询。";
+      $("#undo").disabled = !mine().length;
+      $("#preview").innerHTML = $("#policy").checkValidity()
+        ? rank(draft())
+            .map(
+              (r, j) =>
+                "<article><b>" +
+                (rows.findIndex((x) => x.i === r.i) + 1) +
+                " → " +
+                (j + 1) +
+                "</b><strong>" +
+                r.name +
+                "</strong>" +
+                rows.find((x) => x.i === r.i).score +
+                " → " +
+                r.score +
+                " 分" +
+                explain(r) +
+                "</article>",
+            )
+            .join("")
+        : "请检查参数范围";
+      $("#metrics").textContent =
+        events.length +
+        " 次操作 · " +
+        latest(events).filter((e) => Object.values(e.v).includes(3)).length +
+        " 单已采用 · 全部查询";
+      $("#history").innerHTML = events
+        .slice()
+        .reverse()
+        .map(
+          (e) =>
+            "<article><strong>" +
+            esc(e.user + " · " + e.input + " · " + e.action) +
+            "<small>" +
+            new Date(e.time).toLocaleString() +
+            " · v" +
+            Number(e.version) +
+            " · 单号 " +
+            Number(e.order) +
+            "</small></strong><details><summary>操作前的推荐顺序与得分</summary>" +
+            e.shown
+              .map(([i, s]) => esc(docs[i]) + "　" + Number(s))
+              .join("<br>") +
+            "</details></article>",
+        )
+        .join("");
+    }
+    function load(c) {
+      $("#fields").innerHTML = specs
+        .map(
+          ([l, , a, b], i) =>
+            "<label>" +
+            l +
+            "<input type=number required min=" +
+            a +
+            " max=" +
+            b +
+            " value=" +
+            Number(c[i]) +
+            "></label>",
+        )
+        .join("");
+    }
+    function options() {
+      $("#versions").innerHTML = versions
+        .map((_, i) => "<option value=" + i + ">策略 v" + (i + 1) + "</option>")
+        .join("");
+    }
+    function fresh() {
+      order = crypto.randomUUID();
+      draw();
+    }
+    $("#next").onclick = $("#who").onchange = fresh;
+    $("#query").oninput = () => {
+      order = crypto.randomUUID();
+      fetchRows();
+    };
+    $("form").onsubmit = (e) => {
+      e.preventDefault();
+      fetchRows();
+    };
+    $("#undo").onclick = () => record(null, 0);
+    $("#policy").oninput = draw;
+    $("#policy").onsubmit = (e) => {
+      e.preventDefault();
+      versions.push(draft());
+      options();
+      save();
+    };
+    $("#restore").onclick = () => {
+      load(versions[$("#versions").value]);
+      draw();
+    };
+    $("#export").onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(
+        new Blob([JSON.stringify({ ...state, docs, labels, specs }, null, 2)]),
+      );
+      a.download = "review.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    document.querySelectorAll("nav button").forEach(
+      (b, i) =>
+        (b.onclick = () => {
+          page = i;
+          draw();
+        }),
+    );
+    for (const q of [
+      "六角螺栓 M8×30",
+      "M8*30 外六角螺丝",
+      "304 六角螺栓",
+      "M8×50",
+      "轴承 6204",
+    ]) {
+      let b = document.createElement("button");
+      b.textContent = q;
+      b.onclick = () => {
+        $("#query").value = q;
+        order = crypto.randomUUID();
+        fetchRows();
+      };
+      $("aside").append(b);
+    }
+    load(versions.at(-1));
+    options();
+    fetchRows();
+  </script>
+</html>
